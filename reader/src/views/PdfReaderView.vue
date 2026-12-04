@@ -18,6 +18,7 @@ import {
   type PaperParagraph,
 } from '../services/paperText'
 import { aiConfigured, chatStream, explainPrompt } from '../services/ai'
+import { renderAiMarkdown } from '../services/aiMarkdown'
 import {
   PdfiumDoc,
   hitBoundary,
@@ -1374,10 +1375,25 @@ const forwardStack = ref<number[]>([])
 function pushBack() {
   const position = currentNavPosition()
   if (position == null) return
+  if (backStack.value[backStack.value.length - 1] === position) return
   backStack.value.push(position)
   if (backStack.value.length > 20) backStack.value.shift()
   forwardStack.value = []
 }
+
+const pdfBackLabel = computed(() => {
+  const pos = backStack.value[backStack.value.length - 1]
+  return pos != null && pos < 0 ? `P${-pos}` : ''
+})
+const pdfForwardLabel = computed(() => {
+  const pos = forwardStack.value[forwardStack.value.length - 1]
+  return pos != null && pos < 0 ? `P${-pos}` : ''
+})
+const activeAcademicQuadLabel = computed(() =>
+  academicTwoColEnabled.value && spreadMode.value === 'single' && bookPaged.value
+    ? `栏${academicQuadrant.value + 1}/4`
+    : ''
+)
 
 function currentNavPosition(): number | null {
   if (bookPaged.value) return -currentPage.value
@@ -1453,6 +1469,28 @@ function flattenTocDestinations(items: TocItem[]): TocDestination[] {
 }
 
 const tocDestinations = computed(() => flattenTocDestinations(tocItems.value))
+const tocPageEntries = computed(() => {
+  const entries: Array<{ label: string; page: number }> = []
+  const walk = (items: TocItem[]) => {
+    for (const item of items) {
+      if (item.href) {
+        const dest = tocDestinationOf(item.href)
+        if (dest) entries.push({ label: item.label, page: dest.page })
+      }
+      if (item.subitems?.length) walk(item.subitems)
+    }
+  }
+  walk(tocItems.value)
+  return entries.sort((a, b) => a.page - b.page)
+})
+function chapterTitleForPage(page: number): string {
+  let matched = ''
+  for (const entry of tocPageEntries.value) {
+    if (entry.page <= page) matched = entry.label
+    else break
+  }
+  return matched
+}
 const currentTocHref = computed(() => {
   const currentPosition = { page: currentTocPage.value, y: currentTocOffsetPt.value }
   let active: TocDestination | undefined
@@ -1847,7 +1885,7 @@ const pdfSearchStatus = computed(() => {
 
 const pdfSearchRectsByPage = computed(() => {
   const byPage = new Map<number, Array<{ key: string; rect: HlRect; active: boolean }>>()
-  if (!pdfSearchOpen.value) return byPage
+  if (!pdfSearchOpen.value && pdfSearchActive.value < 0) return byPage
   pdfSearchResults.value.forEach((hit, hitIndex) => {
     const list = byPage.get(hit.page) ?? []
     hit.rects.forEach((rect, rectIndex) => {
@@ -2069,6 +2107,15 @@ function closePdfSearch() {
   pdfSearchSession++
   pdfSearchOpen.value = false
   pdfSearchRunning.value = false
+}
+
+function dismissPdfSearchStepper() {
+  clearTimeout(pdfSearchTimer)
+  pdfSearchSession++
+  pdfSearchOpen.value = false
+  pdfSearchRunning.value = false
+  pdfSearchActive.value = -1
+  pdfSearchResults.value = []
 }
 
 const pdfSearchRectStyle = (page: number, r: HlRect) => {
@@ -2537,6 +2584,22 @@ function clampPop(x: number, y: number) {
   }
 }
 
+async function changeActivePdfAnnotationColor(color: string) {
+  const anno = activeAnnotation.value
+  if (!anno || anno.color === color) return
+  anno.color = color
+  if (anno.id) {
+    try {
+      const storage = await getStorage()
+      await storage.updateAnnotation(anno.id, { color })
+      const item = annotations.value.find(a => a.id === anno.id)
+      if (item) item.color = color
+    } catch (err) {
+      toast(`${t('common.saveFailed')}: ${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+  }
+}
+
 async function saveNote() {
   if (!activeAnnotation.value) return
   const storage = await getStorage()
@@ -2839,6 +2902,14 @@ function closeSelTr() {
   selTrAbort?.abort()
   selTrAbort = undefined
   selTr.value = null
+}
+
+function saveSelTrToNote() {
+  const out = selTr.value?.out?.trim()
+  if (!out) return
+  const src = selTr.value?.src?.trim()
+  const content = src ? `「${src.slice(0, 80)}」\n\n${out}` : out
+  void savePdfAiReplyToNote({ page: currentPage.value, content })
 }
 
 async function copySelTr() {
@@ -4522,6 +4593,42 @@ onBeforeUnmount(() => {
 
       <!-- 左: 原文 PDF 连续滚动 (划词 / 高亮 / 链接跳转) + 底部悬浮工具条 -->
       <div class="pane-left-wrap">
+        <button
+          v-if="!loading && !error && pageCount && !scribbleEnabled"
+          type="button"
+          class="pdf-corner-bookmark"
+          :class="{ 'is-bookmarked': isPdfBookmarked }"
+          :title="isPdfBookmarked ? t('reader.removeBookmark') : t('reader.bookmark')"
+          :aria-label="isPdfBookmarked ? t('reader.removeBookmark') : t('reader.bookmark')"
+          :aria-pressed="isPdfBookmarked"
+          @pointerdown.stop
+          @click.stop="togglePdfBookmark"
+        >
+          <AppIcon :name="isPdfBookmarked ? 'bookmark' : 'bookmarkBorder'" :size="20" aria-hidden="true" />
+        </button>
+        <button
+          v-if="!loading && !error && pageCount && !pdfBarsVisible && !presentationMode"
+          type="button"
+          class="pdf-mini-status"
+          :title="t('reader.toc')"
+          @pointerdown.stop
+          @click.stop="pdfBarsVisible = true"
+        >
+          <span>{{ currentPage }} / {{ pageCount }} · {{ Math.round((currentPage / Math.max(1, pageCount)) * 100) }}%</span>
+          <span v-if="activeAcademicQuadLabel">· {{ activeAcademicQuadLabel }}</span>
+          <span v-if="chapterTitleForPage(currentPage)" class="pdf-mini-chapter">· {{ chapterTitleForPage(currentPage) }}</span>
+        </button>
+        <div
+          v-if="!pdfSearchOpen && pdfSearchResults.length && pdfSearchActive >= 0"
+          class="pdf-search-stepper card"
+          role="region"
+          aria-label="PDF 搜索步进"
+        >
+          <button type="button" class="btn btn-sm" :title="t('reader.previousResult')" @click="activatePdfSearchHit(pdfSearchActive - 1)">↑</button>
+          <span class="pdf-search-status">{{ pdfSearchActive + 1 }} / {{ pdfSearchResults.length }}{{ pdfSearchResults.length >= PDF_SEARCH_LIMIT ? '+' : '' }}</span>
+          <button type="button" class="btn btn-sm" :title="t('reader.nextResult')" @click="activatePdfSearchHit(pdfSearchActive + 1)">↓</button>
+          <button type="button" class="btn btn-sm" :title="t('reader.closeSearch')" @click="dismissPdfSearchStepper">×</button>
+        </div>
         <section v-if="pdfSearchOpen" class="pdf-search card" role="search">
           <svg class="pdf-search-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M10.5 3a7.5 7.5 0 1 0 4.55 13.46l3.75 3.75a1 1 0 0 0 1.4-1.42l-3.74-3.74A7.5 7.5 0 0 0 10.5 3zM5 10.5a5.5 5.5 0 1 1 11 0 5.5 5.5 0 0 1-11 0z"/></svg>
           <input
@@ -4892,20 +4999,46 @@ onBeforeUnmount(() => {
 
     <footer v-if="!loading && !error && pdfBarsVisible && !presentationMode" class="pdf-bottom-bar">
       <button type="button" class="btn btn-sm" :disabled="atFirstPage" :aria-label="t('reader.prevPage')" @click="prevPage">‹</button>
-      <input
-        class="pdf-bottom-scrub"
-        type="range"
-        min="1"
-        :max="Math.max(1, pageCount)"
-        :value="pdfScrubPreviewPage ?? currentPage"
-        :aria-label="t('reader.progress')"
-        @input="onPdfScrubInput"
-        @change="onPdfScrubCommit"
-        @blur="pdfScrubPreviewPage = null"
-      />
+      <div class="pdf-scrub-wrap">
+        <input
+          class="pdf-bottom-scrub"
+          type="range"
+          min="1"
+          :max="Math.max(1, pageCount)"
+          :value="pdfScrubPreviewPage ?? currentPage"
+          :aria-label="t('reader.progress')"
+          @input="onPdfScrubInput"
+          @change="onPdfScrubCommit"
+          @blur="pdfScrubPreviewPage = null"
+        />
+        <div
+          v-if="pdfScrubPreviewPage != null"
+          class="pdf-scrub-bubble card"
+          aria-hidden="true"
+        >
+          <strong>P{{ pdfScrubPreviewPage }} / {{ pageCount }}</strong>
+          <span v-if="chapterTitleForPage(pdfScrubPreviewPage)">{{ chapterTitleForPage(pdfScrubPreviewPage) }}</span>
+        </div>
+      </div>
       <span class="pdf-bottom-meta">
-        {{ pdfScrubPreviewPage ?? currentPage }} / {{ pageCount }} · {{ Math.round(((pdfScrubPreviewPage ?? currentPage) / Math.max(1, pageCount)) * 100) }}%
+        {{ pdfScrubPreviewPage ?? currentPage }} / {{ pageCount }} · {{ Math.round(((pdfScrubPreviewPage ?? currentPage) / Math.max(1, pageCount)) * 100) }}%<template v-if="activeAcademicQuadLabel"> · {{ activeAcademicQuadLabel }}</template>
       </span>
+      <button
+        v-if="backStack.length || forwardStack.length"
+        type="button"
+        class="btn btn-sm pdf-history-btn"
+        :disabled="!backStack.length"
+        :title="t('paper.jumpBack')"
+        @click="goBack"
+      >↶{{ pdfBackLabel ? ` ${pdfBackLabel}` : '' }}</button>
+      <button
+        v-if="backStack.length || forwardStack.length"
+        type="button"
+        class="btn btn-sm pdf-history-btn"
+        :disabled="!forwardStack.length"
+        title="前进"
+        @click="goForward"
+      >↷{{ pdfForwardLabel ? ` ${pdfForwardLabel}` : '' }}</button>
       <button type="button" class="btn btn-sm" :disabled="atLastPage" :aria-label="t('reader.nextPage')" @click="nextPage">›</button>
     </footer>
 
@@ -4967,13 +5100,28 @@ onBeforeUnmount(() => {
         <button class="icon-btn" @click="closeSelTr"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M6.3 6.3a1 1 0 0 1 1.4 0L12 10.58l4.3-4.3a1 1 0 1 1 1.4 1.42L13.42 12l4.3 4.3a1 1 0 0 1-1.42 1.4L12 13.42l-4.3 4.3a1 1 0 0 1-1.4-1.42L10.58 12l-4.3-4.3a1 1 0 0 1 0-1.4z"/></svg></button>
       </div>
       <p class="sel-tr-src">{{ selTr.src }}</p>
-      <p class="sel-tr-out">{{ selTr.out || '…' }}</p>
+      <div class="sel-tr-out ai-md" v-html="selTr.out ? renderAiMarkdown(selTr.out) : '…'" />
       <p v-if="selTr.incomplete" class="sel-tr-src">{{ t('ai.pdfIncomplete') }}</p>
+      <div class="sel-tr-foot">
+        <button type="button" class="btn btn-sm" :disabled="!selTr.out" @click="saveSelTrToNote">存入本书笔记</button>
+      </div>
     </div>
 
     <!-- 高亮想法编辑浮层 -->
     <div v-if="activeAnnotation" class="anno-pop card" :style="{ left: `${popPos.x}px`, top: `${popPos.y}px` }">
       <p class="quote">{{ activeAnnotation.text }}</p>
+      <div class="anno-pop-colors" role="group" :aria-label="t('reader.highlight')">
+        <button
+          v-for="(_hex, name) in HIGHLIGHT_COLORS"
+          :key="name"
+          type="button"
+          class="anno-pop-color"
+          :class="{ active: activeAnnotation.color === name }"
+          :style="annotationSwatchStyle(name as string, settings.readingMode.eink.enabled)"
+          :aria-pressed="activeAnnotation.color === name"
+          @click="changeActivePdfAnnotationColor(name as string)"
+        >{{ t(annotationLabelKey(name as string, settings.readingMode.eink.enabled)) }}</button>
+      </div>
       <p v-if="!activeAnnotation.id" class="pt-busy">{{ t('reader.ideaDraftHint') }}</p>
       <textarea
         v-model="noteDraft"
@@ -7290,6 +7438,120 @@ onBeforeUnmount(() => {
   }
 }
 /* Keep labeled actions usable even when compact PDF controls overflow horizontally. */
+.pdf-corner-bookmark {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 14;
+  min-width: 48px;
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-3);
+  opacity: 0.48;
+  cursor: pointer;
+}
+.pdf-corner-bookmark.is-bookmarked {
+  opacity: 1;
+  color: var(--text);
+  background: var(--card);
+  border-color: var(--text);
+}
+.pdf-mini-status {
+  position: fixed;
+  left: 12px;
+  bottom: max(8px, var(--lr-safe-bottom));
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 96px);
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pdf-mini-chapter {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pdf-search-stepper {
+  position: absolute;
+  top: 10px;
+  right: 64px;
+  z-index: 32;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1.5px solid var(--text);
+  background: var(--card);
+}
+.pdf-scrub-wrap {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.pdf-scrub-bubble {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  max-width: min(280px, 75vw);
+  padding: 6px 10px;
+  border: 1.5px solid var(--text);
+  background: var(--card);
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.pdf-scrub-bubble span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+}
+.pdf-history-btn {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.sel-tr-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+.anno-pop-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.anno-pop-color {
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+  cursor: pointer;
+}
+.anno-pop-color.active {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+  font-weight: 700;
+}
 .paper button,
 .paper select,
 .paper input:not([type="range"]) {

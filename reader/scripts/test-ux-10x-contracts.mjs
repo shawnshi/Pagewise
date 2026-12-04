@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+const ROOT = resolve(import.meta.dirname, '..')
+const read = rel => readFileSync(resolve(ROOT, rel), 'utf8')
+
+const { ReadingJumpHistory } = await import('../src/services/readingJumpHistory.ts')
+
+test('Phase A1: ReadingJumpHistory tracks bounded back/forward steps and clears forward on branch', () => {
+  const hist = new ReadingJumpHistory(3)
+  assert.equal(hist.canBack(), false)
+  assert.equal(hist.canForward(), false)
+
+  hist.push({ loc: 'cfi-1', label: 'P1' })
+  hist.push({ loc: 'cfi-1', label: 'P1 dup' })
+  assert.equal(hist.backCount(), 1, 'consecutive duplicate locations should be deduplicated')
+
+  hist.push({ loc: 'cfi-2', label: 'P2' })
+  hist.push({ loc: 'cfi-3', label: 'P3' })
+  hist.push({ loc: 'cfi-4', label: 'P4' })
+  assert.equal(hist.backCount(), 3, 'history must obey maxSize bound')
+  assert.equal(hist.peekBack().loc, 'cfi-4')
+
+  const back1 = hist.goBack({ loc: 'cfi-5', label: 'P5' })
+  assert.equal(back1.loc, 'cfi-4')
+  assert.equal(hist.canForward(), true)
+  assert.equal(hist.forwardCount(), 1)
+  assert.equal(hist.peekForward().loc, 'cfi-5')
+
+  const fwd1 = hist.goForward({ loc: 'cfi-4', label: 'P4' })
+  assert.equal(fwd1.loc, 'cfi-5')
+  assert.equal(hist.canForward(), false)
+
+  hist.goBack({ loc: 'cfi-5', label: 'P5' })
+  hist.push({ loc: 'cfi-branch', label: 'P6' })
+  assert.equal(hist.canForward(), false, 'new jump must discard forward stack')
+
+  hist.clear()
+  assert.equal(hist.canBack(), false)
+  assert.equal(hist.canForward(), false)
+})
+
+test('Phase A2: EPUB ReaderView exposes quick typography, corner bookmark, stepper, ETA, and history', () => {
+  const src = read('src/views/ReaderView.vue')
+  for (const token of [
+    'ReadingJumpHistory',
+    'cycleQuickLineHeight',
+    'toggleQuickColumns',
+    'corner-bookmark-btn',
+    'search-stepper-bar',
+    'reader-footer-eta',
+    'goEpubBack',
+    'goEpubForward',
+    'stepSearchHit',
+    'dismissSearchStepper',
+  ]) {
+    assert.ok(src.includes(token), `ReaderView.vue missing ${token}`)
+  }
+})
+
+test('Phase A3: PDF ReaderView exposes persistent status, scrub preview, stepper, Markdown card, and color switcher', () => {
+  const src = read('src/views/PdfReaderView.vue')
+  for (const token of [
+    'renderAiMarkdown',
+    'pdf-mini-status',
+    'pdf-corner-bookmark',
+    'pdf-search-stepper',
+    'pdf-scrub-bubble',
+    'changeActivePdfAnnotationColor',
+    'saveSelTrToNote',
+    'activeAcademicQuadLabel',
+    'chapterTitleForPage',
+    'dismissPdfSearchStepper',
+  ]) {
+    assert.ok(src.includes(token), `PdfReaderView.vue missing ${token}`)
+  }
+  assert.match(src, /if\s*\(\s*scribbleEnabled\.value\s*\)\s*return/, 'scribble gesture guard must remain intact')
+})
+
+test('Phase B: OnyxInkLayer exposes ink hide toggle, persistent toolbar dock, and marker draft opacity', () => {
+  const src = read('src/components/OnyxInkLayer.vue')
+  for (const token of [
+    'inkHidden',
+    'toolbarDock',
+    'pw-ink-toolbar-dock',
+    'toggleInkHidden',
+    'toggleToolbarDock',
+    'is-bottom',
+    "tool === 'marker' ? 0.38 : 1",
+    '隐迹',
+    '显迹',
+    '置顶',
+    '置底',
+  ]) {
+    assert.ok(src.includes(token), `OnyxInkLayer.vue missing ${token}`)
+  }
+})
+
+test('Phase C: Native Android library ergonomics preserve architectural boundary and EN map coverage', () => {
+  const actionsSrc = read('src/services/nativeLibraryActions.ts')
+  assert.ok(actionsSrc.includes('lastReadBook'), 'nativeLibraryActions.ts must emit lastReadBook')
+
+  const panelSrc = read('src-tauri/android/NativeLibraryPanel.kt')
+  for (const token of ['fun turnPage', 'lastReadBook', '"statusFilter"']) {
+    assert.ok(panelSrc.includes(token), `NativeLibraryPanel.kt missing ${token}`)
+  }
+  for (const forbidden of ['SharedPreferences', 'SQLiteDatabase', 'WebView(', 'android.webkit']) {
+    assert.ok(!panelSrc.includes(forbidden), `NativeLibraryPanel.kt must not contain ${forbidden}`)
+  }
+
+  const ctrlSrc = read('src-tauri/android/NativePagesController.kt')
+  for (const token of [
+    'libraryPanel?.turnPage',
+    'label("全刷")',
+    'repaintManagementNow("gc")',
+    '"全刷" to "Full refresh"',
+    '"标记为在读" to "Mark as reading"',
+    '"标记为想读" to "Mark as want to read"',
+    '"标记为暂缓" to "Mark as paused"',
+    '"标记为已读" to "Mark as finished"',
+  ]) {
+    assert.ok(ctrlSrc.includes(token), `NativePagesController.kt missing ${token}`)
+  }
+})

@@ -2495,7 +2495,7 @@ dependencies = [
 
 [[package]]
 name = "pagewise"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "fontdb",
  "futures-util",

@@ -35,6 +35,7 @@ import { t } from '../i18n'
 import { searchBook, type SearchHit } from '../services/bookSearch'
 import { chatStream, aiConfigured, buildReaderMessages, readerRangeExcerpt, explainPrompt, READER_QUESTION_LIMIT, type ReaderAssistantContext, type ReaderAssistantMessage } from '../services/ai'
 import { renderAiMarkdown } from '../services/aiMarkdown'
+import { ReadingJumpHistory } from '../services/readingJumpHistory'
 import TocList, { type TocItem } from '../components/TocList.vue'
 import ReadingModePanel from '../components/ReadingModePanel.vue'
 import TypographyPanel, { type TypographySection } from '../components/TypographyPanel.vue'
@@ -127,6 +128,19 @@ function stepQuickFontSize(delta: number) {
   const next = Math.max(13, Math.min(34, current + delta))
   if (next === current) return
   settings.reader.fontSize = next
+  applyPrefs()
+}
+const QUICK_LINE_HEIGHTS = [1.45, 1.7, 1.95] as const
+const quickLineHeightLabel = computed(() => `行距 ${Number(settings.reader.lineHeight).toFixed(2).replace(/\.?0+$/, '')}`)
+function cycleQuickLineHeight() {
+  const cur = Number(settings.reader.lineHeight) || 1.7
+  const idx = QUICK_LINE_HEIGHTS.findIndex(v => Math.abs(v - cur) < 0.08)
+  const next = QUICK_LINE_HEIGHTS[(idx + 1) % QUICK_LINE_HEIGHTS.length]
+  settings.reader.lineHeight = next
+  applyPrefs()
+}
+function toggleQuickColumns() {
+  settings.reader.maxColumnCount = settings.reader.maxColumnCount === 2 ? 1 : 2
   applyPrefs()
 }
 async function changeActiveAnnotationColor(color: string) {
@@ -382,6 +396,7 @@ const searchProgress = ref(0)
 const searching = ref(false)
 const searchTruncated = ref(false)
 const searchOpts = reactive({ caseSensitive: false, wholeWord: false, regex: false })
+const activeSearchIdx = ref(-1)
 let searchSession = 0
 
 // ---- AI 阅读助手 ----
@@ -3435,12 +3450,28 @@ async function removeAnnotation(a: EditableAnnotation) {
   activeAnnotation.value = null
 }
 
+const epubHistory = new ReadingJumpHistory<string>(24)
+const epubHistoryRev = ref(0)
+const epubHistoryCounts = computed(() => {
+  void epubHistoryRev.value
+  return {
+    back: epubHistory.backCount(),
+    forward: epubHistory.forwardCount(),
+  }
+})
+
+function formatEpubHistoryLabel(): string {
+  return pageInfo.value && effectiveReader.value.progressDisplay !== 'percent'
+    ? t('reader.jumpBack', { page: pageInfo.value.current })
+    : `${t('common.back')} ${percentText.value}`
+}
+
 function recordJumpOrigin() {
   const from = currentCfi.value
   if (!from) return
-  const label = pageInfo.value && effectiveReader.value.progressDisplay !== 'percent'
-    ? t('reader.jumpBack', { page: pageInfo.value.current })
-    : `${t('common.back')} ${percentText.value}`
+  const label = formatEpubHistoryLabel()
+  epubHistory.push({ loc: from, label })
+  epubHistoryRev.value++
   jumpBack.value = { cfi: from, label }
   clearTimeout(jumpBackTimer)
   jumpBackTimer = setTimeout(() => { jumpBack.value = null }, 20000)
@@ -3488,11 +3519,28 @@ function toggleSearchOpt(key: 'caseSensitive' | 'wholeWord' | 'regex') {
   if (searchQuery.value.trim()) runSearch()
 }
 
-function gotoSearchHit(hit: SearchHit) {
+function gotoSearchHit(hit: SearchHit, idx?: number) {
+  const resolvedIdx = typeof idx === 'number' ? idx : searchResults.value.indexOf(hit)
+  if (resolvedIdx >= 0) activeSearchIdx.value = resolvedIdx
   panel.value = 'none'
   interruptTTSForReposition()
   recordJumpOrigin()
   goToText(hit.cfi).then(() => flashText(hit.cfi), () => toast(t('reader.cantGoto'), 'error'))
+}
+
+function stepSearchHit(delta: number) {
+  const count = searchResults.value.length
+  if (!count) return
+  const base = activeSearchIdx.value >= 0 ? activeSearchIdx.value : 0
+  const nextIdx = ((base + delta) % count + count) % count
+  const hit = searchResults.value[nextIdx]
+  if (!hit) return
+  gotoSearchHit(hit, nextIdx)
+}
+
+function dismissSearchStepper() {
+  activeSearchIdx.value = -1
+  clearFlashMark()
 }
 
 /**
@@ -3541,6 +3589,7 @@ function closeSearch() {
   searchSession++
   searching.value = false
   panel.value = 'none'
+  activeSearchIdx.value = -1
   searchResults.value = []
   clearFlashMark()
 }
@@ -3668,6 +3717,8 @@ async function jumpTo(target: { fraction: number } | number) {
     return
   }
   if (!from || from === currentCfi.value) return
+  epubHistory.push({ loc: from, label })
+  epubHistoryRev.value++
   jumpBack.value = { cfi: from, label }
   clearTimeout(jumpBackTimer)
   jumpBackTimer = setTimeout(() => { jumpBack.value = null }, 12000)
@@ -3701,8 +3752,35 @@ function goJumpBack() {
   jumpBack.value = null
   clearTimeout(jumpBackTimer)
   if (!back) return
+  if (goEpubBack()) return
   interruptTTSForReposition()
   view?.goTo(back.cfi).catch(() => toast(t('reader.cantGoto'), 'error'))
+}
+
+function goEpubBack(): boolean {
+  const curCfi = currentCfi.value
+  if (!curCfi) return false
+  const prev = epubHistory.goBack({ loc: curCfi, label: formatEpubHistoryLabel() })
+  if (!prev) return false
+  epubHistoryRev.value++
+  jumpBack.value = null
+  clearTimeout(jumpBackTimer)
+  interruptTTSForReposition()
+  view?.goTo(prev.loc).catch(() => toast(t('reader.cantGoto'), 'error'))
+  return true
+}
+
+function goEpubForward(): boolean {
+  const curCfi = currentCfi.value
+  if (!curCfi) return false
+  const next = epubHistory.goForward({ loc: curCfi, label: formatEpubHistoryLabel() })
+  if (!next) return false
+  epubHistoryRev.value++
+  jumpBack.value = null
+  clearTimeout(jumpBackTimer)
+  interruptTTSForReposition()
+  view?.goTo(next.loc).catch(() => toast(t('reader.cantGoto'), 'error'))
+  return true
 }
 
 // ---- 阅读模式 (打字机等, 见 docs/reading-modes.md); 选项都是闭包, 用到时才取值 ----
@@ -4318,6 +4396,14 @@ onBeforeRouteLeave(async () => {
         >前光</button>
         <button type="button" class="eink-quick-btn" @click="stepQuickFontSize(-1)">A−</button>
         <button type="button" class="eink-quick-btn" @click="stepQuickFontSize(1)">A+</button>
+        <button type="button" class="eink-quick-btn" @click="cycleQuickLineHeight">{{ quickLineHeightLabel }}</button>
+        <button
+          type="button"
+          class="eink-quick-btn"
+          :class="{ active: settings.reader.maxColumnCount === 2 }"
+          :aria-pressed="settings.reader.maxColumnCount === 2"
+          @click="toggleQuickColumns"
+        >{{ settings.reader.maxColumnCount === 2 ? '双栏' : '单栏' }}</button>
         <button
           type="button"
           class="eink-quick-btn"
@@ -4354,6 +4440,19 @@ onBeforeRouteLeave(async () => {
 
     <!-- 正文与宽屏分屏工作区 -->
     <div class="reader-stage" :class="{ 'has-panel': panel !== 'none' || (dj.outlineOpen.value && wideReaderViewport) }">
+      <button
+        v-if="!loading && !error && !scribbleEnabled"
+        type="button"
+        class="corner-bookmark-btn"
+        :class="{ 'is-bookmarked': isBookmarked }"
+        :title="isBookmarked ? t('reader.removeBookmark') : t('reader.bookmark')"
+        :aria-label="isBookmarked ? t('reader.removeBookmark') : t('reader.bookmark')"
+        :aria-pressed="isBookmarked"
+        @pointerdown.stop
+        @click.stop="toggleBookmark"
+      >
+        <AppIcon :name="isBookmarked ? 'bookmark' : 'bookmarkBorder'" :size="22" :emphasis="isBookmarked" aria-hidden="true" />
+      </button>
       <div ref="container" class="content" :style="{ '--pw-extra-bottom': `${typographyBottomInset}px` }" :class="{ 'typography-loading': loading }" :aria-busy="loading" />
       <p v-if="typographyFontWarning" class="typography-font-warning" role="status">{{ t('reader.typographyFontFallback') }}</p>
 
@@ -4493,7 +4592,7 @@ onBeforeRouteLeave(async () => {
                 v-if="i === 0 || r.chapter !== searchResults[i - 1].chapter"
                 class="search-chapter"
               >{{ r.chapter || '·' }}</div>
-              <div class="search-item" @click="gotoSearchHit(r)"><template v-for="(seg, j) in r.segments" :key="j"><mark v-if="seg.hit">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></div>
+              <div class="search-item" :class="{ active: i === activeSearchIdx }" @click="gotoSearchHit(r, i)"><template v-for="(seg, j) in r.segments" :key="j"><mark v-if="seg.hit">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></div>
             </template>
             <p v-if="!searching && searchQuery && !searchResults.length" class="panel-empty">{{ t('reader.noResults') }}</p>
           </div>
@@ -4558,8 +4657,38 @@ onBeforeRouteLeave(async () => {
           <span v-if="showPage && showPercent" class="sep" aria-hidden="true">·</span>
           <span v-if="showPercent" class="pct">{{ percentText }}</span>
         </button>
+        <div v-if="epubHistoryCounts.back > 0 || epubHistoryCounts.forward > 0" class="history-nav-group" role="group" aria-label="阅读历史跳转">
+          <button
+            type="button"
+            class="icon-btn history-nav-btn"
+            :disabled="epubHistoryCounts.back === 0"
+            title="回到上一个位置"
+            aria-label="回到上一个位置"
+            @click="goEpubBack"
+          >↶</button>
+          <button
+            type="button"
+            class="icon-btn history-nav-btn"
+            :disabled="epubHistoryCounts.forward === 0"
+            title="前进到下一个位置"
+            aria-label="前进到下一个位置"
+            @click="goEpubForward"
+          >↷</button>
+        </div>
+      </div>
+      <div v-if="chapterLabel || chapterEtaText" class="reader-footer-eta">
+        <span v-if="chapterLabel" class="reader-footer-chapter">{{ chapterLabel }}</span>
+        <span v-if="chapterEtaText" class="reader-footer-time">{{ chapterEtaText }}</span>
       </div>
     </footer>
+
+    <!-- 书内搜索跳转后悬浮步进器，无需反复打开搜索抽屉 -->
+    <div v-if="panel !== 'search' && searchResults.length && activeSearchIdx >= 0" class="search-stepper-bar card" role="region" aria-label="搜索结果步进">
+      <button type="button" class="btn btn-sm" :title="t('reader.previousResult')" :aria-label="t('reader.previousResult')" @click="stepSearchHit(-1)">↑</button>
+      <span class="search-stepper-count">{{ activeSearchIdx + 1 }} / {{ searchResults.length }}{{ searchTruncated ? '+' : '' }}</span>
+      <button type="button" class="btn btn-sm" :title="t('reader.nextResult')" :aria-label="t('reader.nextResult')" @click="stepSearchHit(1)">↓</button>
+      <button type="button" class="btn btn-sm" :title="t('common.close')" :aria-label="t('common.close')" @click="dismissSearchStepper">×</button>
+    </div>
 
     <!-- 手机端面板为底部抽屉, 点遮罩收起 -->
     <div v-if="sheetOpen" class="sheet-scrim" aria-hidden="true" @click="closeOverlays" />
@@ -6621,5 +6750,84 @@ onBeforeRouteLeave(async () => {
   min-width: 48px;
   min-height: 48px;
   height: auto;
+}
+.corner-bookmark-btn {
+  position: absolute;
+  top: max(6px, env(safe-area-inset-top));
+  right: max(12px, var(--lr-safe-right));
+  z-index: 12;
+  min-width: 48px;
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-3);
+  opacity: 0.45;
+  cursor: pointer;
+}
+.corner-bookmark-btn.is-bookmarked {
+  opacity: 1;
+  color: var(--text);
+  background: var(--card);
+  border-color: var(--text);
+}
+.history-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.history-nav-btn {
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 16px;
+}
+.reader-footer-eta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 2px;
+  padding-inline: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.reader-footer-chapter {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reader-footer-time {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.search-stepper-bar {
+  position: fixed;
+  right: max(14px, var(--lr-safe-right));
+  bottom: calc(var(--footer-h) + 12px + var(--safe-bottom));
+  z-index: 38;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1.5px solid var(--text);
+  background: var(--card);
+}
+.search-stepper-count {
+  min-width: 56px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.search-item.active {
+  border-left: 3px solid var(--text);
+  padding-left: 8px;
+  background: var(--surface-2);
+  font-weight: 600;
 }
 </style>

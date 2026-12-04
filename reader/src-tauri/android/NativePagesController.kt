@@ -273,6 +273,11 @@ internal class NativePagesController(
             "暂无简介，可按书目信息生成。" to "No introduction yet. Generate one from the book metadata.",
             "置顶" to "Pin",
             "取消置顶" to "Unpin",
+            "全刷" to "Full refresh",
+            "标记为在读" to "Mark as reading",
+            "标记为想读" to "Mark as want to read",
+            "标记为暂缓" to "Mark as paused",
+            "标记为已读" to "Mark as finished",
             "全部" to "All",
             "没有匹配记录" to "No matching records",
             "笔记与标注" to "Notes and highlights",
@@ -886,7 +891,9 @@ internal class NativePagesController(
                 settingsPanel?.pageScroll(direction)
             } else {
                 val scrolled = NativeUi.stepScroll(scroll, direction)
-                if (!scrolled && (page == "library" || page == "annotations")) {
+                if (!scrolled && (page == "library" || page == "reading")) {
+                    libraryPanel?.turnPage(if (direction == View.FOCUS_DOWN) 1 else -1)
+                } else if (!scrolled && page == "annotations") {
                     if (direction == View.FOCUS_DOWN && offset + pageShown < pageTotal) {
                         offset += PAGE_SIZE
                         scroll.scrollTo(0, 0)
@@ -1056,6 +1063,11 @@ internal class NativePagesController(
         } else {
             recoveryToolbarButton = null
         }
+        toolbar.addView(
+            NativeUi.iconButton(activity, label("全刷"), "refresh", foreground, background) {
+                (activity as? MainActivity)?.repaintManagementNow("gc")
+            },
+        )
         toolbar.addView(
             NativeUi.iconButton(activity, label("更多操作"), "more", foreground, background) {
                 val owner = generation
@@ -2020,8 +2032,27 @@ internal class NativePagesController(
         if (libraryPanel?.canOperate() == false) return
         val ownerGeneration = generation
         val linked = !book.isNull("sourceRef")
+        val readable = !book.has("supported") || book.optBoolean("supported")
+        val curStatus = book.optString("effectiveReadingStatus")
         val entries = mutableListOf<Pair<String, () -> Unit>>()
         val icons = mutableListOf<String>()
+        if (readable) {
+            entries.add(label("继续阅读") to { bookPrimary(book) { if (read != null) read() else openReader(book) } })
+            icons.add("bookmark")
+        }
+        entries.add(label("书籍详情") to { if (details != null) details() else navigate("/book/${Uri.encode(book.getString("id"))}") })
+        icons.add("info")
+        for ((statusKey, statusLabelZh) in listOf(
+            "reading" to "标记为在读",
+            "wanted" to "标记为想读",
+            "paused" to "标记为暂缓",
+            "finished" to "标记为已读",
+        )) {
+            if (curStatus != statusKey) {
+                entries.add(label(statusLabelZh) to { patchBook(book, JSONObject().put("readingStatus", statusKey)) })
+                icons.add("bookmark")
+            }
+        }
         if (linked) {
             entries.add(label("重新扫描") to { userAction("recheckFolder") })
             icons.add("refresh")

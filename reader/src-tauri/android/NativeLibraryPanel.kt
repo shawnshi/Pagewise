@@ -148,6 +148,8 @@ internal class NativeLibraryPanel(
     private var epoch = 0L
     private var current = JSONObject()
     private var defaults = JSONObject()
+    private var currentPageNumber = 1
+    private var totalPageCount = 1
     private val selectionStatus = text("")
     private var batch: NativeSelectionBatch? = null
     private val session: JSONObject get() = if (reading) state.reading else state.library
@@ -172,6 +174,16 @@ internal class NativeLibraryPanel(
     }
 
     private fun canAct() = nativeLibraryCanAct(closed, failed, loading, mutating, navigating, fatalDatabase)
+
+    fun turnPage(delta: Int): Boolean {
+        if (!canAct() || totalPageCount <= 1) return false
+        val target = (currentPageNumber + delta).coerceIn(1, totalPageCount)
+        if (target == currentPageNumber) return false
+        session.put("page", target)
+        resetScroll()
+        load(persist = !reading)
+        return true
+    }
 
     private fun button(
         value: String,
@@ -754,6 +766,73 @@ internal class NativeLibraryPanel(
                     " ${(result.getDouble("readingSeconds") / 60).toInt()} min"
             },
         )
+        currentPageNumber = result.optInt("page", 1).coerceAtLeast(1)
+        totalPageCount = result.optInt("totalPages", 1).coerceAtLeast(1)
+        if (!reading && !state.manage) {
+            val lastRead = result.optJSONObject("lastReadBook")
+            if (lastRead != null && lastRead.optString("id").isNotBlank()) {
+                val stripBg = surfaceBg()
+                val pct =
+                    if (!lastRead.isNull("progress") && lastRead.optDouble("progress").isFinite()) {
+                        (lastRead.optDouble("progress").coerceIn(0.0, 1.0) * 100).toInt()
+                    } else {
+                        0
+                    }
+                val resumeStrip =
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        background = NativeUi.hairlineShape(activity, stripBg, true)
+                        setPadding(
+                            NativeUi.dp(activity, 12),
+                            NativeUi.dp(activity, 8),
+                            NativeUi.dp(activity, 12),
+                            NativeUi.dp(activity, 8),
+                        )
+                        layoutParams =
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                                bottomMargin = NativeUi.dp(activity, 8)
+                            }
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            if (canAct()) remember(lastRead.getString("id")) { openReader(lastRead) }
+                        }
+                    }
+                val infoCol =
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                    }
+                val captionText =
+                    if (pct > 0) tr("继续阅读", "Continue reading") + " · $pct%" else tr("最近阅读", "Recent reading")
+                infoCol.addView(
+                    TextView(activity).apply {
+                        text = captionText
+                        textSize = 11.5f
+                        setTextColor(NativeUi.secondary(stripBg))
+                    },
+                )
+                infoCol.addView(
+                    TextView(activity).apply {
+                        text = lastRead.optString("title")
+                        textSize = 14f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        setTextColor(ink)
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    },
+                )
+                resumeStrip.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                resumeStrip.addView(
+                    NativeUi.primaryButton(activity, tr("继续", "Open"), ink, stripBg) {
+                        if (canAct()) remember(lastRead.getString("id")) { openReader(lastRead) }
+                    }.apply {
+                        textSize = 13f
+                    },
+                )
+                root.addView(resumeStrip)
+            }
+        }
         if (reading) {
             val counts = result.getJSONObject("tabCounts")
             val readingTabs =
@@ -894,6 +973,22 @@ internal class NativeLibraryPanel(
                         textSize = 13f
                     },
                 )
+                val curStatus = session.optString("statusFilter", "")
+                for ((statusKey, statusCaption) in listOf(
+                    "reading" to tr("在读", "Reading"),
+                    "wanted" to tr("想读", "Wanted"),
+                    "finished" to tr("已读", "Finished"),
+                )) {
+                    viewStrip.addView(
+                        button(statusCaption) {
+                            session.put("statusFilter", if (curStatus == statusKey) "" else statusKey)
+                            filtersChanged()
+                        }.apply {
+                            NativeUi.styleTab(this, curStatus == statusKey, ink, bg)
+                            textSize = 13f
+                        },
+                    )
+                }
             }
             root.addView(viewStrip)
 

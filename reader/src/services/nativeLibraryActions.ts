@@ -106,6 +106,7 @@ export function createNativeLibraryActions(injected: Partial<Dependencies> = {})
       const periodCounts = new Map<string, number>()
       const tabCounts: Record<string, number> = { reading: 0, recent: 0, wanted: 0, paused: 0, finished: 0, abandoned: 0 }
       let readingSeconds = 0
+      let lastReadCandidate: BookMeta | null = null
       const bump = (map: Map<string, number>, val: string) => map.set(val, (map.get(val) ?? 0) + 1)
       for (const b of books) {
         const norm = getCachedBookNorm(b)
@@ -122,7 +123,12 @@ export function createNativeLibraryActions(injected: Partial<Dependencies> = {})
         if (f?.workPeriod) bump(periodCounts, f.workPeriod)
         const eff = norm.effectiveStatus
         if (eff !== 'unmarked' && Object.hasOwn(tabCounts, eff)) tabCounts[eff] = (tabCounts[eff] ?? 0) + 1
-        if (typeof b.lastReadAt === 'number' && b.lastReadAt > 0) tabCounts.recent = (tabCounts.recent ?? 0) + 1
+        if (typeof b.lastReadAt === 'number' && b.lastReadAt > 0) {
+          tabCounts.recent = (tabCounts.recent ?? 0) + 1
+          if (isSupportedBookFormat(b.format) && (!lastReadCandidate || b.lastReadAt > (lastReadCandidate.lastReadAt ?? 0))) {
+            lastReadCandidate = b
+          }
+        }
         readingSeconds += b.readingSeconds ?? 0
       }
       const sortFacet = (counts: Map<string, number>, labels?: Record<string, string>) =>
@@ -141,8 +147,20 @@ export function createNativeLibraryActions(injected: Partial<Dependencies> = {})
         effectiveReadingStatus: resolveReadingStatus(b).effective ?? 'unmarked', fileAvailability: b.fileAvailability ?? 'unknown',
         addedAt: b.addedAt, lastReadAt: b.lastReadAt, pinnedAt: b.pinnedAt, hasCover: b.hasCover, supported: isSupportedBookFormat(b.format),
         classificationComplete: getCachedBookNorm(b).isComplete }))
+      const lastReadBook = lastReadCandidate
+        ? {
+            id: lastReadCandidate.id,
+            title: lastReadCandidate.title,
+            author: lastReadCandidate.author ?? '',
+            format: lastReadCandidate.format,
+            progress: lastReadCandidate.progress,
+            lastReadAt: lastReadCandidate.lastReadAt,
+            supported: true,
+            fileAvailability: lastReadCandidate.fileAvailability ?? 'unknown',
+          }
+        : null
       const output = { ok: true, ...result, items: view, selectionToken: token, facets, session: { ...state, page: result.page },
-        tabCounts, allCount: books.length, readingSeconds }
+        tabCounts, allCount: books.length, readingSeconds, lastReadBook }
       if (new TextEncoder().encode(JSON.stringify(output)).length > 1024 * 1024) throw stateError('resource_limit')
       return output
     },

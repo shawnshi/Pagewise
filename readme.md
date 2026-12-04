@@ -4,24 +4,39 @@
 
 # 知页阅读器 · Pagewise
 
-面向文石（Onyx BOOX）Android 墨水屏设备的本地阅读应用。当前版本为 **2.8.1**，Android 版本码为 **2008001**。
+面向文石（Onyx BOOX）Android 墨水屏设备的本地阅读应用。当前版本为 **2.8.2**，Android 版本码为 **2008002**。
 
 项目专为 BOOX Android 设备设计与调优。浏览器仅用于前端组件开发与单元测试，不提供桌面、iOS 或 PWA 发行版。
 
 ## 当前状态
 
-2.8.1 已在 **Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 上完成构建、覆盖安装与设备端运行核验：
+2.8.2 已在 **Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 上完成构建、覆盖安装与设备端冷启动核验：
 
 | 变体 | 桌面显示名称 | 包名 | 下载 |
 |---|---|---|---|
-| Release | 知页 | `io.pagewise.reader` | [Pagewise-2.8.1-release.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.1/Pagewise-2.8.1-release.apk) |
-| Debug | 知页 2.8.1 测试版 | `io.pagewise.reader.debug` | [Pagewise-2.8.1-debug.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.1/Pagewise-2.8.1-debug.apk) |
+| Release | 知页 | `io.pagewise.reader` | [Pagewise-2.8.2-release.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.2/Pagewise-2.8.2-release.apk) |
+| Debug | 知页 2.8.2 测试版 | `io.pagewise.reader.debug` | [Pagewise-2.8.2-debug.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.2/Pagewise-2.8.2-debug.apk) |
 
 ### 校验信息 (SHA-256)
-- **Release APK (`Pagewise-2.8.1-release.apk`)**:
-  `f41ecdce24448c9775aadeacba5885d0a28f67f185a8aa6f1abb37f4b48e4fcb`
-- **Debug APK (`Pagewise-2.8.1-debug.apk`)**:
-  `c5d25e65ac01afbe9293c310556895e94266670769f5f7bdafa91bf4c35fa41f`
+- **Release APK (`Pagewise-2.8.2-release.apk`)**:
+  `c0f4215d7c78ee830f9cc544eeff0fdc2c1a80a877c9dce39a56061b580b8f48`
+- **Debug APK (`Pagewise-2.8.2-debug.apk`)**:
+  `df4f1ff10db378cc12ec4c03d87cdebd4cdcf094b73a23583a475b1b02374f4a`
+
+### 2.8.2 核心演进：沉浸阅读心流、手写工作台与万卷书库操控 10x 升级
+
+本版聚焦沉浸式连续阅读体验、Wacom 手写人体工学与大容量原生书库效率跃迁：
+
+1. **沉浸阅读与连续导航体验**：
+   - 新增有界多步非线形跳转历史（`ReadingJumpHistory`），EPUB/PDF 底栏内置 `↶` / `↷` 前后历史跳转；
+   - EPUB 与 PDF 书内搜索跳转后保留悬浮步进条（`↑ / 当前序号 / ↓ / ×`），连续翻检命中无需反复开关抽屉；
+   - 新增右上角直触书签角标、EPUB 快捷栏（行距循环与单双栏一键切换）及底部章节名/预计剩余时长脚标；
+   - PDF 隐藏工具条时保留左下常驻微状态条（页码/进度/学术分栏/所属章节）、进度条拖拽大纲预览气泡、AI Markdown 划词卡片一键「存入本书笔记」及注释浮层内联高亮色彩切换。
+2. **手写工作台打磨（`OnyxInkLayer`）**：
+   - 新增工具条 `置顶 / 置底` 持久化停靠与原生禁区同步重算，新增 `隐迹 / 显迹` 一键切换，并将荧光笔半透参数同步至实时落笔预览路径。
+3. **3,000+ 册原生书库与 BOOX 按键联动**：
+   - 书架顶部新增「继续阅读」单步直达条（联动单遍 `lastReadBook` 摘要）与 `在读 / 想读 / 已读` 一键筛选胶囊；
+   - 顶栏新增一键 `全刷`（GC16 清残影），物理翻页键/音量键接入 `NativeLibraryPanel.turnPage` 自动跨页，长按菜单支持继续阅读、详情直达与阅读状态快捷改标。
 
 ### 2.8.1 核心演进：全栈性能优化、BOOX 零闪烁阅读与 AI Markdown 笔记流
 

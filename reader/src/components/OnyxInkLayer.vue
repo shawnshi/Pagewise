@@ -81,6 +81,16 @@ const penDetected = ref(false)
 const barrelErasing = ref(false)
 const nativeScribbleActive = ref(false)
 const STROKE_WIDTH_PRESETS = [2, 3.5, 6] as const
+const INK_DOCK_KEY = 'pw-ink-toolbar-dock'
+function readStoredInkDock(): 'top' | 'bottom' {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(INK_DOCK_KEY) === 'bottom' ? 'bottom' : 'top'
+  } catch {
+    return 'top'
+  }
+}
+const inkHidden = ref(false)
+const toolbarDock = ref<'top' | 'bottom'>(readStoredInkDock())
 let webFastModeActive = false
 let regalTimer: ReturnType<typeof setTimeout> | undefined
 let geometryRaf = 0
@@ -274,12 +284,26 @@ function commitPoints(rawPoints: OnyxTouchPointCss[], kind: 'stroke' | 'erase', 
 function undoLastInk() {
   if (!undoStack.value.length) return
   confirmClear.value = false
+  inkHidden.value = false
   const prev = undoStack.value[undoStack.value.length - 1]
   undoStack.value = undoStack.value.slice(0, -1)
   redoStack.value = [...redoStack.value, strokes.value.map(s => ({ ...s, points: [...s.points] }))]
   strokes.value = prev
   persistCurrentStrokes()
   onyxEpd.repaint('regal')
+}
+
+function toggleInkHidden() {
+  inkHidden.value = !inkHidden.value
+  onyxEpd.repaint('regal')
+}
+
+function toggleToolbarDock() {
+  toolbarDock.value = toolbarDock.value === 'top' ? 'bottom' : 'top'
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(INK_DOCK_KEY, toolbarDock.value)
+  } catch { /* ignore storage errors */ }
+  void nextTick(() => scheduleGeometrySync())
 }
 
 function clearPageInk() {
@@ -330,7 +354,7 @@ function updateDraftPathDom() {
 }
 
 function onPointerDown(e: PointerEvent) {
-  if (!props.enabled || props.modalOpen) return
+  if (!props.enabled || props.modalOpen || inkHidden.value) return
   confirmClear.value = false
   if (e.pointerType === 'pen') penDetected.value = true
   // 开启手写模式后严格屏蔽单指触控落墨，防止手指误触产生杂线或穿透翻页
@@ -472,7 +496,7 @@ onBeforeUnmount(() => {
   <div
     ref="containerRef"
     class="onyx-ink-layer"
-    :class="{ 'is-active': enabled && !modalOpen && !nativeScribbleActive }"
+    :class="{ 'is-active': enabled && !modalOpen && !nativeScribbleActive && !inkHidden }"
     @pointerdown.stop="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
@@ -480,7 +504,7 @@ onBeforeUnmount(() => {
     @click.stop
   >
     <svg
-      v-if="strokes.length || hasActiveDraft"
+      v-if="!inkHidden && (strokes.length || hasActiveDraft)"
       class="onyx-ink-svg"
       viewBox="0 0 1000 1000"
       preserveAspectRatio="none"
@@ -504,6 +528,7 @@ onBeforeUnmount(() => {
         ref="draftPathRef"
         d=""
         :stroke-width="strokeWidth * 1.4"
+        :stroke-opacity="tool === 'marker' ? 0.38 : 1"
         vector-effect="non-scaling-stroke"
         fill="none"
         stroke="currentColor"
@@ -516,6 +541,7 @@ onBeforeUnmount(() => {
       v-if="enabled && active && !modalOpen"
       ref="toolbarRef"
       class="onyx-ink-toolbar"
+      :class="{ 'is-bottom': toolbarDock === 'bottom' }"
       role="toolbar"
       :aria-label="t('reader.scribble')"
       @pointerdown.stop
@@ -603,6 +629,24 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="onyx-ink-btn"
+        :class="{ active: inkHidden }"
+        :aria-pressed="inkHidden"
+        :aria-label="inkHidden ? '显迹' : '隐迹'"
+        @click="toggleInkHidden"
+      >
+        {{ inkHidden ? '显迹' : '隐迹' }}
+      </button>
+      <button
+        type="button"
+        class="onyx-ink-btn"
+        :aria-label="toolbarDock === 'top' ? '置底' : '置顶'"
+        @click="toggleToolbarDock"
+      >
+        {{ toolbarDock === 'top' ? '置底' : '置顶' }}
+      </button>
+      <button
+        type="button"
+        class="onyx-ink-btn"
         :aria-label="t('common.close')"
         @click="emit('update:enabled', false)"
       >
@@ -644,6 +688,11 @@ onBeforeUnmount(() => {
   border-radius: 0;
   pointer-events: auto;
   z-index: 8;
+}
+.onyx-ink-toolbar.is-bottom {
+  top: auto;
+  bottom: 16px;
+  right: 12px;
 }
 .onyx-ink-widths {
   display: inline-flex;
