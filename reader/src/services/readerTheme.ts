@@ -81,7 +81,7 @@ export function getReaderCSS(
 ): string {
   const theme = resolveReaderTheme(prefs.theme, appDark)
   const colors = resolveReaderColors(prefs.theme, appDark, style)
-  if (context?.protectedLayout) return `html { color-scheme: ${theme === 'dark' ? 'dark' : 'light'}; color: ${colors.fg}; } body { background: none !important; } ${modeStyleCSS({ ...style, largeText: false })} ${selectionCSS(theme, !!style?.eink, colors.fg)}`
+  if (context?.protectedLayout) return `html { color-scheme: ${theme === 'dark' ? 'dark' : 'light'}; color: ${colors.fg}; } body { background: none !important; } ${modeStyleCSS({ ...style, largeText: false })} ${style?.eink ? `::highlight(lr-annotation) { background-color: ${theme === 'dark' ? '#333333' : '#e0e0e0'}; color: ${colors.fg}; }` : ''} ${selectionCSS(theme, !!style?.eink, colors.fg)}`
   const fontSize = typography?.fontSize ?? prefs.fontSize
   const fontFamily = typography?.fontFamily ?? prefs.fontFamily
   const letterSpacing = typography?.letterSpacing ?? prefs.letterSpacing

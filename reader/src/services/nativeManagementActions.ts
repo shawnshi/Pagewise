@@ -5,19 +5,9 @@ import type { RestoreProgress } from './backup'
 import type { ImportResult } from './importer'
 import type { useFolderLibrary } from './folderLibrary'
 import type { NativeSettingsRecovery } from '../stores/settings'
-import {
-  BOOK_CATEGORIES, createClassification, parseClassification, getTaggingMetadata,
-  type BookClassification, type BookClassTag,
-} from './bookClassification.ts'
-import { saveBookClassification } from './bookTagActions.ts'
-import { saveNoteDraft, loadNoteDraft, listDrafts, discardNoteDraft } from './noteDrafts.ts'
-import { ARCHIVE_LIMITS } from './boundedArchive.ts'
-import { SUPPORTED_EXTS } from './format.ts'
-import { getBookRecommendationActions } from './bookRecommendationActions.ts'
-import { createBookIntroductionActions } from './bookIntroductionActions.ts'
+import type { BookClassification, BookClassTag } from './bookClassification.ts'
+import type { RecommendationActions } from './bookRecommendationActions.ts'
 import type { BookIntroductionOptions } from './bookIntroduction.ts'
-import { searchOpenBookMetadata } from './openBookSearch.ts'
-import { inferBookMetadataWithAi } from './aiBookMetadata.ts'
 
 export type NativeManagementHandler = (payload: Record<string, unknown>) => Promise<Record<string, unknown>>
 type Folder = Pick<ReturnType<typeof useFolderLibrary>, 'status' | 'rescan' | 'relinkCandidates' | 'relink'>
@@ -56,7 +46,10 @@ const defaults: NativeManagementDependencies = {
   folder: async () => (await import('./folderLibrary')).useFolderLibrary(),
   selectFolder: async () => (await import('./monitoredFolder')).selectMonitoredFolder(),
   async pick(kind) {
-    const { open } = await import('@tauri-apps/plugin-dialog')
+    const [{ open }, { SUPPORTED_EXTS }] = await Promise.all([
+      import('@tauri-apps/plugin-dialog'),
+      import('./format.ts'),
+    ])
     let chosen: string | string[] | null
     try {
       chosen = await open({ multiple: kind === 'books', directory: false,
@@ -135,16 +128,16 @@ export function createNativeManagementActions(injected: Partial<NativeManagement
     if (edit.original.id !== text(p, 'bookId')) throw fail('invalid_payload')
     return { token, edit }
   }
-  function context(token: string, edit: NonNullable<ReturnType<typeof edits.get>>) {
+  function context(token: string, edit: NonNullable<ReturnType<typeof edits.get>>, bc: typeof import('./bookClassification.ts')) {
     return { sessionToken: token, bookId: edit.original.id, classification: clone(edit.draft),
-      originalClassification: edit.original.classification ? clone(edit.original.classification) : createClassification(edit.original.tags),
-      expectedRevision: edit.original.classification?.revision ?? 0, metadata: getTaggingMetadata(edit.original),
+      originalClassification: edit.original.classification ? clone(edit.original.classification) : bc.createClassification(edit.original.tags),
+      expectedRevision: edit.original.classification?.revision ?? 0, metadata: bc.getTaggingMetadata(edit.original),
       sourceDescription: edit.original.description ?? '', evidencePolicy: 'description-only-validated-by-bookTagging',
-      categories: BOOK_CATEGORIES, saved: false, expiresAt: edit.at + ttl }
+      categories: bc.BOOK_CATEGORIES, saved: false, expiresAt: edit.at + ttl }
   }
-  function candidate(p: Record<string, unknown>, edit: NonNullable<ReturnType<typeof edits.get>>) {
+  function candidate(p: Record<string, unknown>, edit: NonNullable<ReturnType<typeof edits.get>>, bc: typeof import('./bookClassification.ts')) {
     let next: BookClassification
-    try { next = parseClassification(p.classification) } catch { throw fail('invalid_payload') }
+    try { next = bc.parseClassification(p.classification) } catch { throw fail('invalid_payload') }
     if (next.revision !== (edit.original.classification?.revision ?? 0)) throw fail('revision_mismatch')
     // A client cannot manufacture AI provenance. Only unchanged values from the service snapshot retain it.
     const provenance = (tag: BookClassTag | null, previous: BookClassTag | null): BookClassTag | null => tag && ({ ...tag,
@@ -195,12 +188,26 @@ export function createNativeManagementActions(injected: Partial<NativeManagement
     }
   }
 
-  const introduction = createBookIntroductionActions({ storage: deps.storage, generate: deps.generateIntroduction, ready, now: deps.now, token: deps.token })
+  let recActionsPromise: Promise<RecommendationActions> | undefined
+  const getRecActions = () => (recActionsPromise ??= import('./bookRecommendationActions.ts').then(m => m.getBookRecommendationActions()))
+  const lazyRec = (name: keyof RecommendationActions): NativeManagementHandler => async p => (await getRecActions())[name](p)
+
+  let introActionsPromise: Promise<ReturnType<typeof import('./bookIntroductionActions.ts').createBookIntroductionActions>> | undefined
+  const getIntroActions = () => (introActionsPromise ??= import('./bookIntroductionActions.ts').then(m =>
+    m.createBookIntroductionActions({ storage: deps.storage, generate: deps.generateIntroduction, ready, now: deps.now, token: deps.token }),
+  ))
+
   return {
-    ...getBookRecommendationActions(),
+    recommendationsGet: lazyRec('recommendationsGet'),
+    recommendationsAi: lazyRec('recommendationsAi'),
+    recommendationsCancel: lazyRec('recommendationsCancel'),
+    recommendationsFeedback: lazyRec('recommendationsFeedback'),
+    recommendationsClearFeedback: lazyRec('recommendationsClearFeedback'),
+    recommendationsWanted: lazyRec('recommendationsWanted'),
     metadataSearchOpen: wrap('metadataSearchOpen', async p => {
       const title = text(p, 'title')
       const author = typeof p.author === 'string' && p.author ? p.author : undefined
+      const { searchOpenBookMetadata } = await import('./openBookSearch.ts')
       const result = await searchOpenBookMetadata({ title, author })
       return {
         ok: true,
@@ -212,15 +219,16 @@ export function createNativeManagementActions(injected: Partial<NativeManagement
       const title = text(p, 'title')
       const fileName = typeof p.fileName === 'string' && p.fileName ? p.fileName : undefined
       const current = typeof p.current === 'object' && p.current ? p.current as any : undefined
+      const { inferBookMetadataWithAi } = await import('./aiBookMetadata.ts')
       const metadata = await inferBookMetadataWithAi({ title, fileName, current })
       return {
         ok: true,
         metadata,
       }
     }, true),
-    bookIntroductionGenerate: wrap('bookIntroductionGenerate', introduction.bookIntroductionGenerate, false),
-    bookIntroductionSave: wrap('bookIntroductionSave', introduction.bookIntroductionSave, false),
-    bookIntroductionCancel: wrap('bookIntroductionCancel', introduction.bookIntroductionCancel, false),
+    bookIntroductionGenerate: wrap('bookIntroductionGenerate', async p => (await getIntroActions()).bookIntroductionGenerate(p), false),
+    bookIntroductionSave: wrap('bookIntroductionSave', async p => (await getIntroActions()).bookIntroductionSave(p), false),
+    bookIntroductionCancel: wrap('bookIntroductionCancel', async p => (await getIntroActions()).bookIntroductionCancel(p), false),
     importBooks: wrap('importBooks', async () => {
       const paths = await deps.pick('books')
       if (!paths?.length) return { cancelled: true }
@@ -297,6 +305,7 @@ export function createNativeManagementActions(injected: Partial<NativeManagement
       if (paths.length !== 1) throw fail('invalid_payload')
       const path = paths[0]
       if (!path) throw fail('invalid_payload')
+      const { ARCHIVE_LIMITS } = await import('./boundedArchive.ts')
       const handle = await deps.openRead(path)
       const chunks: Uint8Array<ArrayBuffer>[] = []
       let size = 0
@@ -318,27 +327,33 @@ export function createNativeManagementActions(injected: Partial<NativeManagement
     }),
     classificationGet: wrap('classificationGet', async p => {
       if (edits.size >= 16) throw fail('session_capacity')
+      const bc = await import('./bookClassification.ts')
       const original = await book(text(p, 'bookId')), token = deps.token()
-      const edit = { original, at: deps.now(), draft: original.classification ? parseClassification(original.classification) : createClassification(original.tags), unknown: false }
+      const edit = { original, at: deps.now(), draft: original.classification ? bc.parseClassification(original.classification) : bc.createClassification(original.tags), unknown: false }
       edits.set(token, edit)
-      return { ok: true, code: 'classification_draft', ...context(token, edit) }
+      return { ok: true, code: 'classification_draft', ...context(token, edit, bc) }
     }),
     aiClassify: wrap('aiClassify', async p => {
+      const bc = await import('./bookClassification.ts')
       const { token, edit } = session(p)
       if (edit.unknown) return { ok: false, code: 'classification_outcome_unknown', retryAutomatically: false }
-      const input = p.classification === undefined ? parseClassification(edit.draft) : candidate(p, edit)
+      const input = p.classification === undefined ? bc.parseClassification(edit.draft) : candidate(p, edit, bc)
       // Retain unsaved manual input even if generation fails; the service only fills missing values.
       edit.draft = input
       try {
         edit.draft = await deps.generate({ ...clone(edit.original), classification: clone(input) })
-        return { ok: true, code: 'classification_generated', ...context(token, edit) }
-      } catch (error) { return { ok: false, code: safeCode(error), ...context(token, edit) } }
+        return { ok: true, code: 'classification_generated', ...context(token, edit, bc) }
+      } catch (error) { return { ok: false, code: safeCode(error), ...context(token, edit, bc) } }
     }),
     classificationSave: wrap('classificationSave', async p => {
       if (p.confirmSave !== true) throw fail('confirmation_required')
+      const [bc, { saveBookClassification }] = await Promise.all([
+        import('./bookClassification.ts'),
+        import('./bookTagActions.ts'),
+      ])
       const { token, edit } = session(p)
       if (edit.unknown) return { ok: false, code: 'classification_outcome_unknown', retryAutomatically: false }
-      const next = candidate(p, edit)
+      const next = candidate(p, edit, bc)
       edit.draft = next
       try {
         const saved = await saveBookClassification(await deps.storage(), edit.original, next)
@@ -347,19 +362,31 @@ export function createNativeManagementActions(injected: Partial<NativeManagement
       } catch (error) {
         const code = safeCode(error)
         edit.unknown = code !== 'conflict'
-        return { ok: false, code, ...context(token, edit), outcome: code === 'conflict' ? 'not_committed' : 'unknown', retryAutomatically: false }
+        return { ok: false, code, ...context(token, edit, bc), outcome: code === 'conflict' ? 'not_committed' : 'unknown', retryAutomatically: false }
       }
     }),
-    noteDraftList: wrap('noteDraftList', async p => ({ ok: true, code: 'drafts', drafts: listDrafts(p.bookId === undefined ? undefined : text(p, 'bookId'), deps.draftEnv) }), false),
+    noteDraftList: wrap('noteDraftList', async p => {
+      const { listDrafts } = await import('./noteDrafts.ts')
+      return { ok: true, code: 'drafts', drafts: listDrafts(p.bookId === undefined ? undefined : text(p, 'bookId'), deps.draftEnv) }
+    }, false),
     noteDraftGet: wrap('noteDraftGet', async p => {
-      const { ctx, note, format } = await annotation(p), result = loadNoteDraft(ctx, deps.draftEnv)
+      const [{ listDrafts: _unused, loadNoteDraft }, { ctx, note, format }] = await Promise.all([
+        import('./noteDrafts.ts'),
+        annotation(p),
+      ])
+      void _unused
+      const result = loadNoteDraft(ctx, deps.draftEnv)
       if (result.success) return { ok: true, code: 'draft_recovered', draft: result.draft, context: ctx, format, savedNote: note.note ?? '' }
       if (result.error === 'not_found') return { ok: true, code: 'no_draft', context: ctx, format, text: note.note ?? '' }
       return { ok: false, code: result.error, context: ctx, format, savedNote: note.note ?? '', originalPayloadRetained: true }
     }),
     noteDraftSave: wrap('noteDraftSave', async p => {
       if (typeof p.text !== 'string') throw fail('invalid_payload')
-      const { ctx, format } = await annotation(p), result = saveNoteDraft(ctx, p.text, deps.draftEnv)
+      const [{ saveNoteDraft }, { ctx, format }] = await Promise.all([
+        import('./noteDrafts.ts'),
+        annotation(p),
+      ])
+      const result = saveNoteDraft(ctx, p.text, deps.draftEnv)
       return result.success ? { ok: true, code: 'draft_saved', draft: result.draft, format, savedAnnotation: false }
         : { ok: false, code: result.error, textRecoverable: result.textRecoverable }
     }),
@@ -369,6 +396,7 @@ export function createNativeManagementActions(injected: Partial<NativeManagement
       const contextId = p.contextId === undefined ? `anno:${text(p, 'id')}` : text(p, 'contextId')
       if (p.contextId !== undefined && (p.id !== undefined || !contextId.startsWith('sel:') || contextId.length === 4)) throw fail('invalid_payload')
       const ctx = { bookId: text(p, 'bookId'), contextId }
+      const { discardNoteDraft } = await import('./noteDrafts.ts')
       const result = discardNoteDraft(ctx, deps.draftEnv)
       return { ok: result.success, code: result.success ? 'draft_discarded' : 'draft_discard_failed' }
     }, false),

@@ -18,6 +18,19 @@ class NativeStatePlugin(
 ) : Plugin(activity) {
     companion object {
         private val executor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(32))
+        private var cachedSqlKey: String? = null
+        private var cachedSqlDb: NativeSqlDatabase? = null
+        private var cachedStateKey: String? = null
+        private var cachedStateStore: NativeStateStore? = null
+
+        private fun resetCaches() {
+            cachedSqlDb?.let { runCatching { it.close() } }
+            cachedSqlDb = null
+            cachedSqlKey = null
+            cachedStateStore?.let { runCatching { it.close() } }
+            cachedStateStore = null
+            cachedStateKey = null
+        }
     }
 
     @Command
@@ -30,25 +43,50 @@ class NativeStatePlugin(
         try {
             executor.execute {
                 try {
-                    val root =
-                        requestedRoot
-                            ?: context
-                                .getSharedPreferences(
-                                    "pagewise-native-state-location",
-                                    android.content.Context.MODE_PRIVATE,
-                                ).getString("root", "")
-                                .orEmpty()
+                    val located =
+                        context
+                            .getSharedPreferences(
+                                "pagewise-native-state-location",
+                                android.content.Context.MODE_PRIVATE,
+                            ).getString("root", null)
+                    val root = requestedRoot ?: located.orEmpty()
                     val directory = if (root.isEmpty()) context.dataDir else java.io.File(root)
+                    val cacheKey = "${located ?: "<null>"}|${requestedRoot ?: "<null>"}"
                     val result =
                         CanonicalDatabase.protect(CanonicalDatabase.resolveDatabaseFile(directory)) {
                             if (action.startsWith("sql.")) {
-                                NativeSqlDatabase(context, requestedRoot, action == "sql.initialize").use { it.command(action, payload) }
+                                if (action == "sql.initialize") {
+                                    resetCaches()
+                                    NativeSqlDatabase(context, requestedRoot, true).use { it.command(action, payload) }
+                                } else if (located != null) {
+                                    if (cachedSqlKey != cacheKey || cachedSqlDb == null) {
+                                        cachedSqlDb?.let { runCatching { it.close() } }
+                                        cachedSqlDb = null
+                                        cachedSqlKey = null
+                                        cachedSqlDb = NativeSqlDatabase(context, requestedRoot, false)
+                                        cachedSqlKey = cacheKey
+                                    }
+                                    cachedSqlDb!!.command(action, payload)
+                                } else {
+                                    NativeSqlDatabase(context, requestedRoot, false).use { it.command(action, payload) }
+                                }
+                            } else if (located != null && !action.startsWith("migrate")) {
+                                if (cachedStateKey != cacheKey || cachedStateStore == null) {
+                                    cachedStateStore?.let { runCatching { it.close() } }
+                                    cachedStateStore = null
+                                    cachedStateKey = null
+                                    cachedStateStore = NativeStateStore(context, requestedRoot)
+                                    cachedStateKey = cacheKey
+                                }
+                                cachedStateStore!!.command(action, payload)
                             } else {
+                                resetCaches()
                                 NativeStateStore(context, requestedRoot).use { it.command(action, payload) }
                             }
                         }
                     invoke.resolve(JSObject(result.toString()))
                 } catch (error: Exception) {
+                    resetCaches()
                     val code =
                         if (error is CanonicalDatabaseFailure) {
                             error.code

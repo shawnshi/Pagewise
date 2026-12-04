@@ -96,6 +96,7 @@ internal class NativeLibraryPanel(
     private val onRecommendations: (() -> Unit)? = null,
     private val makeGridCard: ((JSONObject, () -> Unit, () -> Unit) -> View)? = null,
     private val resetScroll: () -> Unit = {},
+    private val resolveCoverPath: (String) -> String = { _ -> "" },
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val root = column()
@@ -712,8 +713,10 @@ internal class NativeLibraryPanel(
             if (reading) {
                 commands.drop(1)
             } else {
-                commands.take(2) +
+                listOf(tr("+ 导入", "+ Import") to { userAction("importBooks") }) +
+                    commands.take(2) +
                     listOf(
+                        tr("书单", "Booklists") to { chooseBooklist() },
                         tr("管理", "Manage") to {
                             choose(tr("管理", "Manage"), management.mapIndexed { index, entry -> index.toString() to entry.first }) {
                                 management[it.toInt()].second()
@@ -884,6 +887,13 @@ internal class NativeLibraryPanel(
                         textSize = 13f
                     },
                 )
+                viewStrip.addView(
+                    button(tr("书单", "Booklists")) { chooseBooklist() }.apply {
+                        val activeId = session.optString("activeBooklistId")
+                        if (activeId.isNotBlank()) NativeUi.styleTab(this, true, ink, bg)
+                        textSize = 13f
+                    },
+                )
             }
             root.addView(viewStrip)
 
@@ -1007,11 +1017,19 @@ internal class NativeLibraryPanel(
             if (!reading && state.viewMode == "grid" && makeGridCard != null) makeGridCard else makeCard
         val idArray = JSONArray()
         data class PendingCard(val id: String, val wrapper: LinearLayout, val placeholder: View, val view: JSONObject, val check: CheckBox)
-        val pendingCards = ArrayList<PendingCard>(items.length())
+        val pendingCards = ArrayList<PendingCard>()
+        var returnCardDirect: View? = null
         for (i in 0 until items.length()) {
             val view = items.getJSONObject(i)
             val id = view.getString("id")
-            idArray.put(id)
+            val hasCompleteFields = view.has("fileName")
+            if (hasCompleteFields && view.optBoolean("hasCover") && !view.has("coverPath")) {
+                val safeId = id.isNotEmpty() && id != "." && id != ".." && !id.contains('/') && !id.contains('\\') && !id.contains('\u0000')
+                if (safeId) {
+                    val localCover = resolveCoverPath(id)
+                    if (localCover.isNotEmpty()) view.put("coverPath", localCover)
+                }
+            }
             val wrapper = column()
             val check =
                 CheckBox(activity).apply {
@@ -1031,7 +1049,7 @@ internal class NativeLibraryPanel(
                     }
                 }
             wrapper.addView(check)
-            val placeholder =
+            val card =
                 cardBuilder(view, {
                     if (!view.optBoolean("supported", true)) {
                         status.text =
@@ -1040,9 +1058,23 @@ internal class NativeLibraryPanel(
                         remember(id) { openReader(view) }
                     }
                 }, { if (state.manage) check.isChecked = !check.isChecked else remember(id) { openDetails(view) } })
-            wrapper.addView(placeholder)
+            wrapper.addView(card)
             itemHost.addView(wrapper)
-            pendingCards.add(PendingCard(id, wrapper, placeholder, view, check))
+            if (hasCompleteFields) {
+                if (state.returnToId == id) returnCardDirect = card
+            } else {
+                idArray.put(id)
+                pendingCards.add(PendingCard(id, wrapper, card, view, check))
+            }
+        }
+        if (returnCardDirect != null) {
+            val target = returnCardDirect
+            target.post {
+                if (!closed && token == epoch && target.isAttachedToWindow) {
+                    target.requestRectangleOnScreen(Rect(0, 0, target.width, target.height), true)
+                    state.returnToId = ""
+                }
+            }
         }
         if (pendingCards.isNotEmpty()) {
             ask("library.booksByIds", JSONObject().put("ids", idArray)) { batchRes, err ->
@@ -1100,11 +1132,20 @@ internal class NativeLibraryPanel(
             }
         val pageInfo =
             TextView(activity).apply {
-                text = "$page / $pages · " + tr("共", "Total ") + "${result.getInt("total")} " + tr("册", "items")
+                val cue = if (pages > 1) " ▾" else ""
+                text = "$page / $pages$cue · " + tr("共", "Total ") + "${result.getInt("total")} " + tr("册", "items")
                 textSize = 13f
-                setTextColor(NativeUi.secondary(panelBg))
+                setTextColor(if (pages > 1) ink else NativeUi.secondary(panelBg))
                 setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.NORMAL)
                 fontFeatureSettings = "tnum"
+                if (pages > 1) {
+                    setPadding(NativeUi.dp(activity, 8), NativeUi.dp(activity, 8), NativeUi.dp(activity, 8), NativeUi.dp(activity, 8))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        if (canAct()) openPageJumpDialog(page, pages)
+                    }
+                }
             }
         pagingBar.addView(pageInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (pages > 1) {
@@ -1224,7 +1265,91 @@ internal class NativeLibraryPanel(
                 filtersChanged()
             })
         }
+        val bl = session.optString("activeBooklistId")
+        if (bl.isNotBlank()) {
+            val blLabel = activeBooklistName.ifBlank { bl.take(12) }
+            chips.add((tr("书单: ", "Booklist: ") + blLabel) to {
+                activeBooklistName = ""
+                session.put("activeBooklistId", "")
+                filtersChanged()
+            })
+        }
         return chips
+    }
+
+    private var activeBooklistName = ""
+
+    private fun openPageJumpDialog(
+        currentPage: Int,
+        totalPages: Int,
+    ) {
+        val owner = epoch
+        val bg = surfaceBg()
+        val form = column()
+        val hint =
+            text(tr("输入目标页码（1 - $totalPages）：", "Enter page number (1 - $totalPages):")).apply {
+                setTextColor(NativeUi.secondary(bg))
+            }
+        val input =
+            EditText(activity).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText(currentPage.toString())
+                setSelection(text?.length ?: 0)
+                setTextColor(ink)
+            }
+        form.addView(hint)
+        form.addView(input)
+        val dialog =
+            NativeEinkDialog(
+                activity,
+                tr("跳转到指定页", "Jump to page"),
+                form,
+                ink,
+                bg,
+                listOf(
+                    AlertDialog.BUTTON_NEGATIVE to tr("取消", "Cancel"),
+                    AlertDialog.BUTTON_POSITIVE to tr("跳转", "Go"),
+                ),
+                onDismissed = repaint,
+            )
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                val parsed = input.text?.toString()?.trim()?.toIntOrNull()
+                if (parsed != null && owner == epoch && canAct()) {
+                    dialog.dismiss()
+                    val clamped = parsed.coerceIn(1, totalPages)
+                    session.put("page", clamped)
+                    resetScroll()
+                    load(persist = !reading)
+                }
+            }
+        }
+        track(dialog)
+    }
+
+    private fun chooseBooklist() {
+        if (!canAct()) return
+        val owner = epoch
+        settled("library.booklists", JSONObject()) { value, error ->
+            if (closed || owner != epoch || error != null || value == null) return@settled
+            val items = value.optJSONArray("items") ?: JSONArray()
+            val namesById = linkedMapOf<String, String>()
+            val choices = mutableListOf("" to tr("全部藏书", "All library books"))
+            for (i in 0 until items.length()) {
+                val obj = items.optJSONObject(i) ?: continue
+                val id = obj.optString("id")
+                val name = obj.optString("name").ifBlank { id }
+                if (id.isNotBlank()) {
+                    namesById[id] = name
+                    choices.add(id to name)
+                }
+            }
+            choose(tr("按书单筛选", "Filter by booklist"), choices, selectedKey = session.optString("activeBooklistId")) { chosen ->
+                activeBooklistName = namesById[chosen] ?: ""
+                session.put("activeBooklistId", chosen)
+                filtersChanged()
+            }
+        }
     }
 
     private fun filterTitle(key: String) =

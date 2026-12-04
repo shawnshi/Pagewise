@@ -310,7 +310,17 @@ export function normalizePointsToRect(
   return out
 }
 
-export function strokeToSvgPath(stroke: OnyxInkStroke, widthPx = 1000, heightPx = 1000): string {
+interface CachedStrokeGeometry {
+  path1000: string
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+}
+
+const strokeGeometryCache = new WeakMap<OnyxInkStroke, CachedStrokeGeometry>()
+
+function computeStrokeSvgPath(stroke: OnyxInkStroke, widthPx: number, heightPx: number): string {
   const pts = stroke.points
   if (!pts.length) return ''
   if (pts.length === 1) {
@@ -338,6 +348,58 @@ export function strokeToSvgPath(stroke: OnyxInkStroke, widthPx = 1000, heightPx 
   return parts.join(' ')
 }
 
+function getStrokeGeometry(stroke: OnyxInkStroke): CachedStrokeGeometry {
+  let cached = strokeGeometryCache.get(stroke)
+  if (cached) return cached
+  let minX = 1, minY = 1, maxX = 0, maxY = 0
+  for (const pt of stroke.points) {
+    if (pt.x < minX) minX = pt.x
+    if (pt.x > maxX) maxX = pt.x
+    if (pt.y < minY) minY = pt.y
+    if (pt.y > maxY) maxY = pt.y
+  }
+  cached = {
+    path1000: computeStrokeSvgPath(stroke, 1000, 1000),
+    minX,
+    minY,
+    maxX,
+    maxY,
+  }
+  strokeGeometryCache.set(stroke, cached)
+  return cached
+}
+
+export function strokeToSvgPath(stroke: OnyxInkStroke, widthPx = 1000, heightPx = 1000): string {
+  if (widthPx === 1000 && heightPx === 1000 && stroke.id !== 'draft') {
+    return getStrokeGeometry(stroke).path1000
+  }
+  return computeStrokeSvgPath(stroke, widthPx, heightPx)
+}
+
+function strokeHitsEraserBox(
+  stroke: OnyxInkStroke,
+  eraserPoints: OnyxNormPoint[],
+  eMinX: number,
+  eMinY: number,
+  eMaxX: number,
+  eMaxY: number,
+  r2: number,
+): boolean {
+  const geom = getStrokeGeometry(stroke)
+  if (geom.maxX < eMinX || geom.minX > eMaxX || geom.maxY < eMinY || geom.minY > eMaxY) {
+    return false
+  }
+  for (const sp of stroke.points) {
+    if (sp.x < eMinX || sp.x > eMaxX || sp.y < eMinY || sp.y > eMaxY) continue
+    for (const ep of eraserPoints) {
+      const dx = sp.x - ep.x
+      const dy = sp.y - ep.y
+      if (dx * dx + dy * dy <= r2) return true
+    }
+  }
+  return false
+}
+
 export function findIntersectingStrokeIds(
   strokes: OnyxInkStroke[],
   eraserPoints: OnyxNormPoint[],
@@ -346,21 +408,20 @@ export function findIntersectingStrokeIds(
   const hitIds = new Set<string>()
   if (!eraserPoints.length || !strokes.length) return hitIds
   const r2 = radiusNorm * radiusNorm
+  let eMinX = 1, eMinY = 1, eMaxX = 0, eMaxY = 0
+  for (const ep of eraserPoints) {
+    if (ep.x < eMinX) eMinX = ep.x
+    if (ep.x > eMaxX) eMaxX = ep.x
+    if (ep.y < eMinY) eMinY = ep.y
+    if (ep.y > eMaxY) eMaxY = ep.y
+  }
+  eMinX -= radiusNorm
+  eMinY -= radiusNorm
+  eMaxX += radiusNorm
+  eMaxY += radiusNorm
   for (const stroke of strokes) {
-    for (const sp of stroke.points) {
-      let hit = false
-      for (const ep of eraserPoints) {
-        const dx = sp.x - ep.x
-        const dy = sp.y - ep.y
-        if (dx * dx + dy * dy <= r2) {
-          hit = true
-          break
-        }
-      }
-      if (hit) {
-        hitIds.add(stroke.id)
-        break
-      }
+    if (strokeHitsEraserBox(stroke, eraserPoints, eMinX, eMinY, eMaxX, eMaxY, r2)) {
+      hitIds.add(stroke.id)
     }
   }
   return hitIds
@@ -374,24 +435,12 @@ export function eraseIntersectingStrokes(
   if (!eraserPoints.length || !strokes.length) {
     return { remaining: strokes, removedIds: [] }
   }
-  const r2 = radiusNorm * radiusNorm
+  const hitIds = findIntersectingStrokeIds(strokes, eraserPoints, radiusNorm)
+  if (hitIds.size === 0) return { remaining: strokes, removedIds: [] }
   const remaining: OnyxInkStroke[] = []
   const removedIds: string[] = []
-
   for (const stroke of strokes) {
-    let hit = false
-    for (const sp of stroke.points) {
-      for (const ep of eraserPoints) {
-        const dx = sp.x - ep.x
-        const dy = sp.y - ep.y
-        if (dx * dx + dy * dy <= r2) {
-          hit = true
-          break
-        }
-      }
-      if (hit) break
-    }
-    if (hit) removedIds.push(stroke.id)
+    if (hitIds.has(stroke.id)) removedIds.push(stroke.id)
     else remaining.push(stroke)
   }
   return { remaining, removedIds }
@@ -407,6 +456,7 @@ class OnyxScribbleService {
   private modalSuspended = false
   private limitRect: OnyxCssRect | null = null
   private excludeRects: OnyxCssRect[] = []
+  private lastNativeSyncKey: string | null = null
   private listeners = new Set<ScribbleListener>()
   private hookInstalled = false
   private memoryCache = new Map<string, OnyxInkStroke[]>()
@@ -469,6 +519,9 @@ class OnyxScribbleService {
     const next = Boolean(suspended)
     if (this.modalSuspended === next) return
     this.modalSuspended = next
+    if (!this.enabled && !this.nativeActive && (this.lastNativeSyncKey === null || this.lastNativeSyncKey === 'off')) {
+      return
+    }
     try {
       const raw = this.bridge(host)?.setScribbleModalSuspended?.(next)
       if (raw) {
@@ -583,6 +636,7 @@ class OnyxScribbleService {
     this.modalSuspended = false
     this.limitRect = null
     this.excludeRects = []
+    this.lastNativeSyncKey = null
     this.listeners.clear()
     this.hookInstalled = false
     this.memoryCache.clear()
@@ -599,10 +653,17 @@ class OnyxScribbleService {
     const styleCode = this.tool === 'eraser' ? ONYX_STROKE_STYLE_MAP.fountain : ONYX_STROKE_STYLE_MAP[this.tool]
     const limitJson = this.limitRect ? JSON.stringify(this.limitRect) : ''
     const excludesJson = JSON.stringify(this.excludeRects)
+    const syncKey = nativeEnabled
+      ? `on:${styleCode}:${this.strokeWidth}:${limitJson}:${excludesJson}`
+      : 'off'
+    if (syncKey === this.lastNativeSyncKey || (syncKey === 'off' && this.lastNativeSyncKey === null && !this.nativeActive)) {
+      return
+    }
     try {
       const raw = b.configureScribble(nativeEnabled, styleCode, this.strokeWidth, limitJson, excludesJson)
       const parsed = raw ? (JSON.parse(raw) as { active?: unknown }) : null
       this.nativeActive = Boolean(parsed?.active)
+      this.lastNativeSyncKey = syncKey
     } catch {
       this.nativeActive = false
     }

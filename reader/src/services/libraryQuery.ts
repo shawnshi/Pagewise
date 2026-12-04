@@ -131,6 +131,18 @@ export interface CachedBookNorm {
 }
 
 const bookNormCache = new WeakMap<object, CachedBookNorm>()
+const bookNormById = new Map<string, CachedBookNorm>()
+const MAX_NORM_BY_ID = 20000
+
+function setCachedNormById(id: string | undefined, entry: CachedBookNorm) {
+  if (!id) return
+  if (bookNormById.has(id)) bookNormById.delete(id)
+  else if (bookNormById.size >= MAX_NORM_BY_ID) {
+    const oldest = bookNormById.keys().next().value
+    if (oldest !== undefined) bookNormById.delete(oldest)
+  }
+  bookNormById.set(id, entry)
+}
 
 function areTagsEqual(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
   if (a === b) return true
@@ -144,6 +156,13 @@ function areTagsEqual(a: readonly string[] | undefined, b: readonly string[] | u
 
 export function getCachedBookNorm(book: LibraryQueryBook): CachedBookNorm {
   let cached = bookNormCache.get(book)
+  if (!cached && book.id) {
+    const byId = bookNormById.get(book.id)
+    if (byId) {
+      cached = byId
+      bookNormCache.set(book, cached)
+    }
+  }
   if (!cached) {
     const rawTags = book.tags ? [...book.tags] : []
     const normalizedTags = rawTags.map(normalize)
@@ -185,6 +204,7 @@ export function getCachedBookNorm(book: LibraryQueryBook): CachedBookNorm {
       isComplete: isClassificationComplete(book.classification),
     }
     bookNormCache.set(book, cached)
+    setCachedNormById(book.id, cached)
     return cached
   }
 
@@ -258,7 +278,11 @@ export function getCachedBookNorm(book: LibraryQueryBook): CachedBookNorm {
     cached.normalizedWorkPeriod = currentPeriod ? normalize(currentPeriod) : ''
   }
 
-  cached.isComplete = isClassificationComplete(book.classification)
+  if (cached.classificationRef !== book.classification) {
+    cached.classificationRef = book.classification
+    cached.classificationRevision = book.classification?.revision
+    cached.isComplete = isClassificationComplete(book.classification)
+  }
 
   return cached
 }

@@ -140,6 +140,7 @@ internal class NativeStateStore(
                     "CREATE TABLE IF NOT EXISTS native_core_hashes(book_id TEXT PRIMARY KEY, hash TEXT NOT NULL)",
                     "CREATE TABLE IF NOT EXISTS native_core_identity(id INTEGER PRIMARY KEY CHECK(id=1), device TEXT NOT NULL)",
                     "CREATE TABLE IF NOT EXISTS native_core_events(id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL, created INTEGER NOT NULL)",
+                    "CREATE INDEX IF NOT EXISTS idx_native_core_events_created ON native_core_events(created)",
                     "CREATE TABLE IF NOT EXISTS native_core_migration(id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL, settings TEXT NOT NULL, identity TEXT NOT NULL, expected_rows INTEGER NOT NULL, expected_chunks INTEGER NOT NULL, state TEXT NOT NULL)",
                     "CREATE TABLE IF NOT EXISTS native_core_stage(key TEXT PRIMARY KEY, seconds REAL NOT NULL, json TEXT NOT NULL)",
                     "CREATE TABLE IF NOT EXISTS native_core_chunks(ordinal INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL, rows INTEGER NOT NULL)",
@@ -245,7 +246,9 @@ internal class NativeStateStore(
         }
         val current = settings()
         // Re-establish a missing locator after a lost filesystem preference ACK; it contains no credentials.
-        if (!locator.edit().putString("root", root).commit()) throw NativeStateFailure("location_receipt_error")
+        if (locator.getString("root", null) != root && !locator.edit().putString("root", root).commit()) {
+            throw NativeStateFailure("location_receipt_error")
+        }
         return JSONObject()
             .put(
                 "state",

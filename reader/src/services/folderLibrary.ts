@@ -105,14 +105,21 @@ export function createFolderLibrary(deps: FolderLibraryDependencies) {
       if (deps.nativeIndex) {
         if (readingActive) { pending = true; publish('idle'); return }
         try {
-          const result = await deps.nativeIndex(folder.id, force)
-          books = await storage.listBooks()
-          changed = true
+          const result = await deps.nativeIndex(folder.id, force) as Awaited<ReturnType<typeof indexNativeFolder>> & { missing?: number }
+          const mutated = (result.imported ?? 0) + (result.updated ?? 0) + (result.missing ?? 0) > 0
+          if (mutated) {
+            const s = storage as { invalidateBooksCache?: () => void }
+            s.invalidateBooksCache?.()
+            books = await storage.listBooks()
+            changed = true
+          }
           if (!await ensureActive()) return
           const error = result.errors.map(item => `${item.fileName}: ${item.code}`).slice(0, 5).join('; ') || null
           publish(result.errors.some(item => item.code === 'permission_denied') ? 'permission-denied' : result.complete ? 'idle' : 'partial', error)
         } catch (error) {
           // A native failure can follow earlier committed items; always reconcile the actual DB.
+          const s = storage as { invalidateBooksCache?: () => void }
+          s.invalidateBooksCache?.()
           books = await storage.listBooks()
           changed = true
           throw error

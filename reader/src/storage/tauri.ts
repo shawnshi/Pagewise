@@ -107,6 +107,11 @@ export class TauriStorage implements LibraryStorage {
   private fs!: typeof import('@tauri-apps/plugin-fs')
   /** 自定义书库根目录, 空为默认应用数据目录 */
   private root = ''
+  private booksCache: BookMeta[] | null = null
+
+  invalidateBooksCache() {
+    this.booksCache = null
+  }
 
   /** 相对路径 → fs 插件的 (path, options); 自定义根目录时用绝对路径 */
   private loc(rel: string): [string, { baseDir?: number }] {
@@ -146,6 +151,8 @@ export class TauriStorage implements LibraryStorage {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_annotations_book ON annotations(book_id);
+      CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_books_added_at ON books(added_at DESC);
       CREATE TABLE IF NOT EXISTS sources (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
@@ -215,6 +222,8 @@ export class TauriStorage implements LibraryStorage {
         if (!columns.some(column => column.name === ddl.split(' ')[5])) await this.db.execute(ddl)
       }
     }
+    await this.db.execute('CREATE INDEX IF NOT EXISTS idx_books_last_read_at ON books(last_read_at DESC)')
+    await this.db.execute('CREATE INDEX IF NOT EXISTS idx_books_pinned_at ON books(pinned_at DESC)')
 
     // 内置书源与代码中的清单同步 (处理内置源的增删调整)
     const builtinUrls = BUILTIN_SOURCES.map(s => s.url)
@@ -244,9 +253,12 @@ export class TauriStorage implements LibraryStorage {
   private coverPath = (id: string) => `covers/${id}.jpg`
 
   async listBooks() {
+    if (this.booksCache) return this.booksCache.map(b => ({ ...b, tags: [...b.tags] }))
     const rows = await this.db.select<BookRow[]>(
       'SELECT * FROM books ORDER BY added_at DESC')
-    return rows.map(rowToMeta)
+    const books = rows.map(rowToMeta)
+    this.booksCache = books
+    return books.map(b => ({ ...b, tags: [...b.tags] }))
   }
 
   async listRecommendationBooks(): Promise<BookMeta[]> {
@@ -332,6 +344,7 @@ export class TauriStorage implements LibraryStorage {
         meta.publisher ?? null, meta.publicationDate ?? null,
         meta.sourceRef ? JSON.stringify(meta.sourceRef) : null, meta.fileAvailability ?? null,
         meta.classification ? JSON.stringify(meta.classification) : null])
+    this.booksCache = null
     return id
   }
 
@@ -345,6 +358,7 @@ export class TauriStorage implements LibraryStorage {
     )
     if (result.rowsAffected === 0) throw new BookDescriptionConflictError()
     if (result.rowsAffected !== 1) throw new Error('Unexpected description update result')
+    this.booksCache = null
   }
 
   async updateBookMetadata(id: string, expected: BookMetadataSnapshot, patch: BookMetadataFields): Promise<void> {
@@ -384,6 +398,7 @@ export class TauriStorage implements LibraryStorage {
       throw new BookMetadataConflictError()
     }
     if (result.rowsAffected !== 1) throw new Error('Unexpected metadata update result')
+    this.booksCache = null
   }
 
   async updateBookReadingStatus(id:string,expected:BookReadingStatusSnapshot,status:ReadingStatus):Promise<void> {
@@ -395,6 +410,7 @@ export class TauriStorage implements LibraryStorage {
       [status,id,expected.readingStatus,expected.lastReadAt,expected.progress])
     if(result.rowsAffected===0)throw new RecommendationStatusConflictError()
     if(result.rowsAffected!==1)throw new RecommendationError('commit_outcome_unknown')
+    this.booksCache = null
   }
 
   async updateBook(id: string, patch: Partial<Omit<BookMeta, 'id'>>) {
@@ -440,6 +456,7 @@ export class TauriStorage implements LibraryStorage {
     const result = await this.db.execute(
       `UPDATE books SET ${sets.join(', ')} WHERE id = $${values.length}${hasTags ? ' AND classification IS NULL' : ''}`, values)
     if (result.rowsAffected === 0) throw new Error('Book not found')
+    this.booksCache = null
     if (staleFile) {
       // 提交成功后才清理旧路径; 失败时最多留下一个未引用的副本, 不丢原文件。
       await this.fs.remove(staleFile.path, staleFile.opts).catch(() => { /* 旧文件残留不影响使用 */ })
@@ -453,6 +470,7 @@ export class TauriStorage implements LibraryStorage {
     const result = await this.db.execute(
       'UPDATE books SET reading_seconds = coalesce(reading_seconds, 0) + $1 WHERE id = $2', [delta, id])
     if (result.rowsAffected === 0) throw new Error('Book not found')
+    this.booksCache = null
     const rows = await this.db.select<Array<{ reading_seconds: number | null }>>(
       'SELECT reading_seconds FROM books WHERE id = $1', [id])
     return Math.max(0, Math.round(rows[0]?.reading_seconds ?? 0))
@@ -464,12 +482,14 @@ export class TauriStorage implements LibraryStorage {
     // Native transaction checks every CAS gate before updating any row, including API24/32 engines without MATERIALIZED.
     const result = await this.db.classify(prepared)
     if (result.rowsAffected !== prepared.length) throw new Error('Book classification conflict')
+    this.booksCache = null
   }
 
   async deleteBook(id: string) {
     const meta = await this.getBook(id)
     // 先删书目行: 后续清理失败最多留下不可见的孤立关系行, 不会出现“批注已消失、书还在”的状态。
     await this.db.execute('DELETE FROM books WHERE id = $1', [id])
+    this.booksCache = null
     await this.db.execute('DELETE FROM annotations WHERE book_id = $1', [id])
       .catch(error => console.warn('Pagewise: annotation cleanup failed', error))
     await this.db.execute('DELETE FROM booklist_items WHERE book_id = $1', [id])
@@ -566,11 +586,17 @@ export class TauriStorage implements LibraryStorage {
     if (!uniqueIds.length) return
     const now = Date.now()
     const start = opts.addedAt ?? now
-    for (const [index, bookId] of uniqueIds.entries()) {
+    for (let i = 0; i < uniqueIds.length; i += 200) {
+      const chunk = uniqueIds.slice(i, i + 200)
+      const params: unknown[] = []
+      const tuples = chunk.map((bookId, idx) => {
+        const base = params.length
+        params.push(booklistId, bookId, start + i + idx)
+        return `($${base + 1}, $${base + 2}, $${base + 3})`
+      })
       await this.db.execute(
-        `INSERT OR IGNORE INTO booklist_items (booklist_id, book_id, added_at)
-         VALUES ($1, $2, $3)`,
-        [booklistId, bookId, start + index])
+        `INSERT OR IGNORE INTO booklist_items (booklist_id, book_id, added_at) VALUES ${tuples.join(', ')}`,
+        params)
     }
     await this.db.execute(
       'UPDATE booklists SET updated_at = $1 WHERE id = $2', [now, booklistId])
@@ -579,10 +605,12 @@ export class TauriStorage implements LibraryStorage {
   async removeBooksFromBooklist(booklistId: string, bookIds: string[]) {
     const uniqueIds = [...new Set(bookIds)]
     if (!uniqueIds.length) return
-    for (const bookId of uniqueIds) {
+    for (let i = 0; i < uniqueIds.length; i += 200) {
+      const chunk = uniqueIds.slice(i, i + 200)
+      const placeholders = chunk.map((_, idx) => `$${idx + 2}`).join(', ')
       await this.db.execute(
-        'DELETE FROM booklist_items WHERE booklist_id = $1 AND book_id = $2',
-        [booklistId, bookId])
+        `DELETE FROM booklist_items WHERE booklist_id = $1 AND book_id IN (${placeholders})`,
+        [booklistId, ...chunk])
     }
     await this.db.execute(
       'UPDATE booklists SET updated_at = $1 WHERE id = $2',

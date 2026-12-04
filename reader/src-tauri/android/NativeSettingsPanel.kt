@@ -30,6 +30,7 @@ internal class NativeSettingsPanel(
 ) {
     private var closed = false
     private var busy = false
+    private var recoveryNeeded = false
     private var dialog: AlertDialog? = null
     private var subDialog: AlertDialog? = null
     private var recoveryParent: AlertDialog? = null
@@ -86,7 +87,11 @@ internal class NativeSettingsPanel(
                     if (error != null || result == null ||
                         !result.optBoolean("ok")
                     ) {
-                        failure(error ?: result?.optString("code", "native_action_error") ?: "native_action_error")
+                        val errCode = error ?: result?.optString("code", "native_action_error") ?: "native_action_error"
+                        if (errCode == "settings_recovery_required" || errCode == "native_settings_unsaved") {
+                            recoveryNeeded = true
+                        }
+                        failure(errCode)
                     } else {
                         success(result)
                     }
@@ -929,17 +934,19 @@ internal class NativeSettingsPanel(
         save: (AlertDialog) -> Unit,
     ): AlertDialog {
         dialog?.dismiss()
+        val buttons =
+            buildList {
+                add(AlertDialog.BUTTON_NEGATIVE to tr("关闭（不撤销已提交操作）", "Close (does not cancel submitted work)"))
+                if (recoveryNeeded) add(AlertDialog.BUTTON_NEUTRAL to tr("核对恢复", "Recovery"))
+                add(AlertDialog.BUTTON_POSITIVE to confirmLabel)
+            }
         val alert =
             NativeStatsSettingsDialog(
                 activity,
                 title,
                 content,
                 ui,
-                listOf(
-                    AlertDialog.BUTTON_NEGATIVE to tr("关闭（不撤销已提交操作）", "Close (does not cancel submitted work)"),
-                    AlertDialog.BUTTON_NEUTRAL to tr("核对恢复", "Recovery"),
-                    AlertDialog.BUTTON_POSITIVE to confirmLabel,
-                ),
+                buttons,
             )
         dialog = alert
         alert.setCanceledOnTouchOutside(false)
@@ -989,6 +996,7 @@ internal class NativeSettingsPanel(
             retryable = report.optJSONObject("decision")?.optBoolean("retryable") == true
             val state = report.optString("state")
             resolved = state == "clean"
+            recoveryNeeded = state == "decision_required" || state == "unresolved"
             status.text =
                 when (state) {
                     "clean" -> {

@@ -39,11 +39,62 @@ interface TypographyBook {
   sections?: readonly { linear?: string | boolean; createDocument?: () => Document | Promise<Document> }[]
 }
 
+const TYPO_CTX_CACHE_KEY = 'pagewise:typography-ctx-cache:v1'
+const TYPO_CTX_CACHE_LIMIT = 500
+const typoCtxMemCache = new Map<string, BookTypographyContext>()
+
+function readCachedTypoCtx(cacheKey?: string): BookTypographyContext | null {
+  if (!cacheKey) return null
+  const mem = typoCtxMemCache.get(cacheKey)
+  if (mem) {
+    typoCtxMemCache.delete(cacheKey)
+    typoCtxMemCache.set(cacheKey, mem)
+    return mem
+  }
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(TYPO_CTX_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Record<string, BookTypographyContext>
+    const hit = parsed?.[cacheKey]
+    if (hit && typeof hit.language === 'string' && typeof hit.profile === 'string') {
+      typoCtxMemCache.set(cacheKey, hit)
+      return hit
+    }
+  } catch { /* ignore */ }
+  return null
+}
+
+function writeCachedTypoCtx(cacheKey: string | undefined, value: BookTypographyContext): void {
+  if (!cacheKey) return
+  if (typoCtxMemCache.has(cacheKey)) typoCtxMemCache.delete(cacheKey)
+  else if (typoCtxMemCache.size >= TYPO_CTX_CACHE_LIMIT) {
+    const oldest = typoCtxMemCache.keys().next().value
+    if (oldest !== undefined) typoCtxMemCache.delete(oldest)
+  }
+  typoCtxMemCache.set(cacheKey, value)
+  try {
+    if (typeof localStorage === 'undefined') return
+    const raw = localStorage.getItem(TYPO_CTX_CACHE_KEY)
+    const parsed = raw ? (JSON.parse(raw) as Record<string, BookTypographyContext>) : {}
+    delete parsed[cacheKey]
+    parsed[cacheKey] = value
+    const keys = Object.keys(parsed)
+    while (keys.length > TYPO_CTX_CACHE_LIMIT) {
+      delete parsed[keys.shift()!]
+    }
+    localStorage.setItem(TYPO_CTX_CACHE_KEY, JSON.stringify(parsed))
+  } catch { /* ignore */ }
+}
+
 export async function resolveBookTypographyContext(book: TypographyBook, opts: {
   languageHint?: string
   generatedText?: boolean
+  cacheKey?: string
   current?: () => boolean
 } = {}): Promise<BookTypographyContext> {
+  const cached = readCachedTypoCtx(opts.cacheKey)
+  if (cached) return cached
   const raw = Array.isArray(book.metadata?.language) ? book.metadata.language : [book.metadata?.language]
   const declared = opts.generatedText ? [] : raw.map(canonicalBookLanguage).filter(Boolean)
   const hint = !opts.generatedText ? canonicalBookLanguage(opts.languageHint) : ''
@@ -91,8 +142,10 @@ export async function resolveBookTypographyContext(book: TypographyBook, opts: {
   const bilingual = new Set(declared.map(normalizeLanguageTag)).has('zh') && new Set(declared.map(normalizeLanguageTag)).has('en')
   const mixed = (group === 'zh' || group === 'en' || group === 'und') && (bilingual || samples.filter(s => s.mixed).length >= Math.min(2, Math.max(1, samples.length)))
   if (mixed && language === 'und') source = 'text'
-  return { language, profile: vertical ? 'original' : mixed ? 'mixed' : defaultTypographyProfile(group), source,
+  const resolved: BookTypographyContext = { language, profile: vertical ? 'original' : mixed ? 'mixed' : defaultTypographyProfile(group), source,
     sampledSections: samples.length, protectedLayout: vertical ? 'vertical' : null, warnings }
+  writeCachedTypoCtx(opts.cacheKey, resolved)
+  return resolved
 }
 
 /** Explicit lifetime across delayed sampling, view handoff and component disposal. */
@@ -156,7 +209,7 @@ export function prepareTypographyDocument(doc: Document, context: BookTypography
     if (value.text) el.setAttribute('data-pw-semantic-text', '')
   }
   const paragraphs = [...doc.querySelectorAll('p')]
-  const preservedWhitespace = new Set(paragraphs.filter(p => /^pre/.test(p.style.whiteSpace || doc.defaultView?.getComputedStyle(p).whiteSpace || '')))
+  const preservedWhitespace = new Set(paragraphs.filter(p => /^pre/.test(p.style.whiteSpace || '') || (!p.style.whiteSpace && p.matches('pre *, [style*="white-space"]') && /^pre/.test(doc.defaultView?.getComputedStyle(p).whiteSpace || ''))))
   for (const p of paragraphs) {
     p.removeAttribute('data-pw-paragraph'); p.removeAttribute('data-pw-after-heading')
     // A mixed semantic paragraph is protected as a whole, in either containment direction.

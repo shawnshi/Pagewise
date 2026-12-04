@@ -38,6 +38,9 @@ export class PdfRasterClient {
     if (!this.nativeBookRelPath) return ''
     return onyxNativeAccelerator.renderNativePdfPage(this.nativeBookRelPath, page, width, height)
   }
+  warm(): void {
+    if (!this.closed && !this.failure && !this.worker) this.pump()
+  }
   setRevision(revision: number) {
     if (this.revision === revision) return
     this.revision = revision

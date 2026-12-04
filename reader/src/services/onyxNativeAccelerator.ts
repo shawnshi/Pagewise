@@ -252,10 +252,10 @@ class OnyxNativeAcceleratorService {
     maxHits = 200,
     host?: NativeAcceleratorHost,
   ): OnyxNativeEpubSearchHit[] | null {
-    const fn = this.bridge(host)?.searchNativeEpubText
-    if (typeof fn !== 'function' || !bookRelPath || !query.trim()) return null
+    const bridge = this.bridge(host)
+    if (typeof bridge?.searchNativeEpubText !== 'function' || !bookRelPath || !query.trim()) return null
     try {
-      const raw = fn(bookRelPath, query.trim(), maxHits)
+      const raw = bridge.searchNativeEpubText(bookRelPath, query.trim(), maxHits)
       const arr = JSON.parse(raw)
       if (!Array.isArray(arr)) return null
       const hits: OnyxNativeEpubSearchHit[] = []
@@ -284,10 +284,10 @@ class OnyxNativeAcceleratorService {
   // ===========================================================================
 
   openNativePdfInfo(bookRelPath: string, host?: NativeAcceleratorHost): OnyxNativePdfInfo | null {
-    const fn = this.bridge(host)?.openNativePdfInfo
-    if (typeof fn !== 'function' || !bookRelPath) return null
+    const bridge = this.bridge(host)
+    if (typeof bridge?.openNativePdfInfo !== 'function' || !bookRelPath) return null
     try {
-      const raw = fn(bookRelPath)
+      const raw = bridge.openNativePdfInfo(bookRelPath)
       if (!raw || raw === '{}') return null
       const parsed = JSON.parse(raw) as Record<string, unknown>
       if (parsed.supported !== true || typeof parsed.pageCount !== 'number' || parsed.pageCount <= 0) {
@@ -311,10 +311,10 @@ class OnyxNativeAcceleratorService {
     targetHeight: number,
     host?: NativeAcceleratorHost,
   ): string {
-    const fn = this.bridge(host)?.renderNativePdfPage
-    if (typeof fn !== 'function' || !bookRelPath || pageNumber < 1) return ''
+    const bridge = this.bridge(host)
+    if (typeof bridge?.renderNativePdfPage !== 'function' || !bookRelPath || pageNumber < 1) return ''
     try {
-      return fn(bookRelPath, Math.round(pageNumber), Math.round(targetWidth), Math.round(targetHeight)) || ''
+      return bridge.renderNativePdfPage(bookRelPath, Math.round(pageNumber), Math.round(targetWidth), Math.round(targetHeight)) || ''
     } catch {
       return ''
     }

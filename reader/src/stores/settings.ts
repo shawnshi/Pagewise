@@ -861,7 +861,17 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
     // A handled watcher error does not unpoison the queue or remove its retained draft.
     return controller.onError ? queue.catch(error => controller.onError!(error)) : queue
   }
-  const subscribe = () => watch(() => owner.$state, () => { if (!applying) return observe() }, { deep: true, flush: 'sync' })
+  let pendingSyncObserve = false
+  const drainObserved = () => {
+    if (!pendingSyncObserve) return
+    pendingSyncObserve = false
+    if (!applying) void observe()
+  }
+  const subscribe = () => watch(() => owner.$state, () => {
+    if (applying || pendingSyncObserve) return
+    pendingSyncObserve = true
+    queueMicrotask(drainObserved)
+  }, { deep: true, flush: 'sync' })
   let stopWatch: (() => void) | null = subscribe()
   const retryable = (draft: SettingsDraft) => !!draft.intent || draft.patches.every(p =>
     p.after.present && (p.after.value === null || typeof p.after.value !== 'object') &&
@@ -893,10 +903,12 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
   const controller: NativeSettingsPersistence = {
     onError,
     async flush() {
+      drainObserved()
       await queue
       if (recoveryFence) throw stateError('settings_recovery_required')
     },
     refresh() {
+      drainObserved()
       const task = queue.then(recover, recover)
       queue = task
       return task
@@ -960,6 +972,7 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
       return task
     },
     edit(intent, update) {
+      drainObserved()
       applying = true
       try { update() } finally { applying = false; void observe(intent) }
     },

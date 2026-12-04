@@ -109,10 +109,19 @@ export class PdfiumDoc {
       throw new Error(`PDFium load failed (${m.FPDF_GetLastError?.() ?? 'unknown'})`)
     }
     const n = m.FPDF_GetPageCount(d.doc)
-    for (let i = 0; i < n; i++) {
-      const page = m.FPDF_LoadPage(d.doc, i)
-      d.pages.push({ w: m.FPDF_GetPageWidthF(page), h: m.FPDF_GetPageHeightF(page) })
-      m.FPDF_ClosePage(page)
+    const sizePtr = m.pdfium.wasmExports.malloc(8)
+    try {
+      for (let i = 0; i < n; i++) {
+        if (m.FPDF_GetPageSizeByIndexF(d.doc, i, sizePtr)) {
+          d.pages.push({ w: d.rt.getValue(sizePtr, 'float'), h: d.rt.getValue(sizePtr + 4, 'float') })
+        } else {
+          const page = m.FPDF_LoadPage(d.doc, i)
+          d.pages.push({ w: m.FPDF_GetPageWidthF(page), h: m.FPDF_GetPageHeightF(page) })
+          m.FPDF_ClosePage(page)
+        }
+      }
+    } finally {
+      m.pdfium.wasmExports.free(sizePtr)
     }
     return d
   }
@@ -209,7 +218,26 @@ export class PdfiumDoc {
       const count = m.FPDFText_CountChars(tp)
       if (count < 0) throw new Error('PDF character extraction failed')
       const codes = new Uint32Array(count)
-      for (let i = 0; i < count; i++) codes[i] = m.FPDFText_GetUnicode(tp, i)
+      if (count > 0) {
+        const buf = m.pdfium.wasmExports.malloc((count + 1) * 2)
+        try {
+          const written = m.FPDFText_GetText(tp, 0, count, buf)
+          const heapU16: Uint16Array | undefined = this.rt.HEAPU16
+          if (written - 1 === count && heapU16) {
+            const start = buf >> 1
+            let hasSurrogate = false
+            for (let i = 0; i < count; i++) {
+              const u = heapU16[start + i]
+              if (u >= 0xd800 && u <= 0xdfff) { hasSurrogate = true; break }
+              codes[i] = u
+            }
+            if (!hasSurrogate) return codes
+          }
+        } finally {
+          m.pdfium.wasmExports.free(buf)
+        }
+        for (let i = 0; i < count; i++) codes[i] = m.FPDFText_GetUnicode(tp, i)
+      }
       return codes
     } finally { m.FPDFText_ClosePage(tp); m.FPDF_ClosePage(page) }
   }
@@ -245,6 +273,16 @@ export class PdfiumDoc {
     try {
       const count = m.FPDFText_CountChars(textPage)
       if (count < 0) throw new Error('PDF character extraction failed')
+      if (count === 0) return ''
+      const buf = m.pdfium.wasmExports.malloc((count + 1) * 2)
+      try {
+        const written = m.FPDFText_GetText(textPage, 0, count, buf)
+        if (written > 0) {
+          return String(this.rt.UTF16ToString(buf)).replace(/\r\n?/g, '\n')
+        }
+      } finally {
+        m.pdfium.wasmExports.free(buf)
+      }
       let text = ''
       for (let index = 0; index < count; index += 1) {
         const code = m.FPDFText_GetUnicode(textPage, index)

@@ -93,7 +93,20 @@ internal object CanonicalDatabase {
             if (readOnly) SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING
         if (create) flags = flags or SQLiteDatabase.CREATE_IF_NECESSARY
         return try {
-            SQLiteDatabase.openDatabase(file.path, null, flags, handler)
+            val db = SQLiteDatabase.openDatabase(file.path, null, flags, handler)
+            try {
+                db.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToNext() }
+                db.execSQL("PRAGMA temp_store=MEMORY")
+                db.execSQL("PRAGMA cache_size=-16000")
+                if (!readOnly) {
+                    db.execSQL("PRAGMA synchronous=NORMAL")
+                }
+                runCatching { db.rawQuery("PRAGMA mmap_size=67108864", null).use { it.moveToNext() } }
+            } catch (e: Throwable) {
+                runCatching { db.close() }
+                throw e
+            }
+            db
         } catch (error: SQLiteDatabaseCorruptException) {
             quarantined.add(key)
             throw CanonicalDatabaseFailure("library_database_corrupt", error)

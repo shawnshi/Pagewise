@@ -68,7 +68,16 @@ import {
 import TocList, { type TocItem } from '../components/TocList.vue'
 import OnyxInkLayer from '../components/OnyxInkLayer.vue'
 import { onyxEpd } from '../services/onyxEpd'
+import { onyxFrontLight, type OnyxLightPresetId } from '../services/onyxFrontLight'
 import { onyxNativeAccelerator } from '../services/onyxNativeAccelerator'
+import {
+  detectWhiteMarginBox,
+  nextAcademicStep,
+  cropAndQuadrantViewportRect,
+  FULL_PAGE_CROP,
+  type MarginCropBox,
+  type AcademicQuadrant,
+} from '../services/pdfMarginCrop'
 import { EinkStreamAggregator } from '../services/einkStreamAggregator'
 import { createDebouncedDraftSaver, listDrafts, loadNoteDraft, removeNoteDraft, type DebouncedDraftSaver } from '../services/noteDrafts'
 import { t } from '../i18n'
@@ -82,7 +91,7 @@ const bookId = String(route.params.id)
 const meta = ref<BookMeta>()
 const loading = ref(true)
 const scribbleEnabled = ref(false)
-const pdfBarsVisible = ref(true)
+const pdfBarsVisible = ref(!isEinkHardwareEnvironment() && !settings.readingMode.eink.enabled)
 const widePdfViewport = ref(typeof window !== 'undefined' ? window.innerWidth > 820 : true)
 const pdfScrubPreviewPage = ref<number | null>(null)
 function onPdfViewportResize() {
@@ -159,7 +168,15 @@ let lastSavedProgress = ''
 let resizeTimer: ReturnType<typeof setTimeout> | undefined
 let resizeObserver: ResizeObserver | undefined
 let scrollScheduled = false
+let lastScrollFastModeAt = 0
 let tocPositionScheduled = false
+let discreteScrollUntil = 0
+let discreteScrollNotified = false
+function beginDiscreteScrollTurn() {
+  if (!einkRuntime.value) return
+  discreteScrollUntil = performance.now() + 160
+  discreteScrollNotified = false
+}
 
 const { pingAuto: pingReadingAuto } = useReadingTimer(bookId, { enabled: () => !endRecommendationsOpen.value })
 // 翻页 (含自动阅读、跳转) 算作在读
@@ -193,6 +210,56 @@ const bookPaged = computed(() => pdfLayout.value === 'original' && mode.value ==
 const spreadMode = computed(() => pdfEffective.value.spreadMode)
 const scrollSpread = computed(() =>
   pdfLayout.value === 'original' && mode.value === 'scroll' && spreadMode.value !== 'single')
+
+const PDF_ENHANCE_KEY = `pw-pdf-enhance:${bookId}`
+function loadPdfEnhanceState(): { autoCrop: boolean; twoCol: boolean } {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(PDF_ENHANCE_KEY) : null
+    if (raw) {
+      const p = JSON.parse(raw) as { autoCrop?: unknown; twoCol?: unknown }
+      return { autoCrop: Boolean(p.autoCrop), twoCol: Boolean(p.twoCol) }
+    }
+  } catch { /* ignore */ }
+  return { autoCrop: false, twoCol: false }
+}
+const initialEnhance = loadPdfEnhanceState()
+const autoCropEnabled = ref(initialEnhance.autoCrop)
+const academicTwoColEnabled = ref(initialEnhance.twoCol)
+const academicQuadrant = ref<AcademicQuadrant>(0)
+const pageCropBoxes = ref<Map<number, MarginCropBox>>(new Map())
+const pdfQuickLightOpen = ref(false)
+const frontLightState = ref(onyxFrontLight.getState())
+function persistPdfEnhanceState() {
+  try {
+    localStorage.setItem(PDF_ENHANCE_KEY, JSON.stringify({ autoCrop: autoCropEnabled.value, twoCol: academicTwoColEnabled.value }))
+  } catch { /* ignore */ }
+}
+function toggleAutoCrop() {
+  autoCropEnabled.value = !autoCropEnabled.value
+  persistPdfEnhanceState()
+  if (bookPaged.value) void renderPaged()
+  else void relayout(true)
+}
+function toggleAcademicTwoCol() {
+  academicTwoColEnabled.value = !academicTwoColEnabled.value
+  academicQuadrant.value = 0
+  persistPdfEnhanceState()
+  if (academicTwoColEnabled.value) {
+    if (mode.value !== 'paged') settings.pdf.mode = 'paged'
+    if (spreadMode.value !== 'single') settings.pdf.spreadMode = 'single'
+  }
+  void nextTick(() => {
+    if (bookPaged.value) void renderPaged()
+    else void relayout(true)
+  })
+}
+function applyPdfLightPreset(preset: OnyxLightPresetId) {
+  frontLightState.value = onyxFrontLight.applyPreset(preset)
+}
+function stepPdfLight(kind: 'cold' | 'warm', delta: number) {
+  const cur = kind === 'cold' ? frontLightState.value.cold : frontLightState.value.warm
+  frontLightState.value = kind === 'cold' ? onyxFrontLight.setCold(cur + delta) : onyxFrontLight.setWarm(cur + delta)
+}
 
 /* ================= 连续滚动渲染 (虚拟化: 只渲染视口附近页) ================= */
 
@@ -245,10 +312,35 @@ function displaySizeOf(pageNum: number, scale = curScale.value) {
   return { w, h, sx: w / dims.w, sy: h / dims.h }
 }
 
+function cropViewportFor(pageNum: number) {
+  if (!autoCropEnabled.value && !academicTwoColEnabled.value) return null
+  const crop = autoCropEnabled.value ? (pageCropBoxes.value.get(pageNum) ?? FULL_PAGE_CROP) : FULL_PAGE_CROP
+  const twoCol = academicTwoColEnabled.value && bookPaged.value && spreadMode.value === 'single'
+  const quad: AcademicQuadrant = twoCol ? (pageNum === currentPage.value ? academicQuadrant.value : 0) : 0
+  const box = cropAndQuadrantViewportRect(crop, twoCol, quad)
+  if (box.left <= 0 && box.top <= 0 && box.right >= 1 && box.bottom >= 1) return null
+  return box
+}
+
 const holderH = computed(() => displaySizeOf(currentPage.value).h)
+const cropClipStyleFor = (pageNum: number) => {
+  const box = cropViewportFor(pageNum)
+  if (!box) return {}
+  const size = displaySizeOf(pageNum)
+  const w = Math.max(1, Math.round(size.w * (box.right - box.left)))
+  const h = Math.max(1, Math.round(size.h * (box.bottom - box.top)))
+  return { width: `${w}px`, height: `${h}px`, overflow: 'hidden' }
+}
 const holderStyleFor = (pageNum: number) => {
   const size = displaySizeOf(pageNum)
-  return { width: `${size.w}px`, height: `${size.h}px` }
+  const box = cropViewportFor(pageNum)
+  if (!box) return { width: `${size.w}px`, height: `${size.h}px` }
+  return {
+    width: `${size.w}px`,
+    height: `${size.h}px`,
+    marginLeft: `${-Math.round(box.left * size.w)}px`,
+    marginTop: `${-Math.round(box.top * size.h)}px`,
+  }
 }
 
 /** 连续阅读也支持单页、对页与封面错位书籍视图。 */
@@ -347,17 +439,24 @@ const atLastPage = computed(() => pdfLayout.value === 'reflow'
       : currentPage.value >= pageCount.value)
 
 /** 适宽严格铺满可视宽度，适高严格铺满可视高度；另一轴超出时交给滚动容器。 */
-function pagedScale(): number {
+function pagedScale(pages: number[] = pagedPages.value): number {
   if (typeof zoom.value === 'number') return fixedZoomScale(zoom.value)
   const box = pagedBox.value
   const availW = Math.max(box?.clientWidth ?? 800, 1)
   const availH = Math.max(box?.clientHeight ?? 700, 1)
-  const pages = pagedPages.value
-  const dims = pages.map(dimensionsOf)
+  const dims = pages.map((pageNum) => {
+    const d = dimensionsOf(pageNum)
+    const vp = cropViewportFor(pageNum)
+    if (!vp) return d
+    return { w: Math.max(1, d.w * (vp.right - vp.left)), h: Math.max(1, d.h * (vp.bottom - vp.top)) }
+  })
   const totalW = dims.reduce((sum, page) => sum + page.w, 0)
   const widthScale = Math.max(1, availW - SPREAD_GAP * (pages.length - 1)) / Math.max(1, totalW)
   if (zoom.value === 'fit-width') return widthScale
   const heightScale = Math.min(...dims.map(page => availH / Math.max(1, page.h)))
+  if (academicTwoColEnabled.value && spreadMode.value === 'single') {
+    return Math.min(widthScale, heightScale)
+  }
   return heightScale
 }
 
@@ -378,12 +477,27 @@ async function renderRasterCanvas(pageNum: number, w: number, h: number, priorit
   const { bitmap, renderer } = await client.render({ page: pageNum - 1, width, height, renderer: settings.pdf.renderer }, revision, priority)
   try {
     if (!readerAlive || revision !== rasterRevision) throw new DOMException('Obsolete PDF raster', 'AbortError')
+    const existing = bitmapCache.get(key)
+    if (existing && existing.width > 0) return existing
     const canvas = document.createElement('canvas')
     canvas.width = bitmap.width
     canvas.height = bitmap.height
     canvas.style.width = `${w}px`
     canvas.style.height = `${h}px`
-    canvas.getContext('2d', { alpha: false })!.drawImage(bitmap, 0, 0)
+    const ctx = canvas.getContext('2d', { alpha: false })!
+    ctx.drawImage(bitmap, 0, 0)
+    if (autoCropEnabled.value && priority === 0 && !pageCropBoxes.value.has(pageNum)) {
+      try {
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        const detected = detectWhiteMarginBox(img.data, canvas.width, canvas.height)
+        const nextMap = new Map(pageCropBoxes.value)
+        nextMap.set(pageNum, detected)
+        pageCropBoxes.value = nextMap
+        if (detected.cropped && bookPaged.value && pageNum === currentPage.value) {
+          queueMicrotask(() => { if (readerAlive) void renderPaged() })
+        }
+      } catch { /* ignore readback failure */ }
+    }
     canvas.dataset.renderer = renderer
     if (!bitmapCache.set(key, canvas, 256 + width * height * 4)) {
       canvas.width = canvas.height = 0
@@ -427,14 +541,15 @@ async function renderScrollPage(num: number, priority = 0) {
 async function renderPaged() {
   if (!pdm || !pagedBox.value || !bookPaged.value) return
   const pages = pagedPages.value
+  const epoch = pagedGotoEpoch
   // WebKit 的 8px 滚动条会在适宽/适高切换后改变另一轴的 client 尺寸。
   // 先让 holder 尺寸收敛，再绘制 canvas，避免短暂出现 4px 边缝。
   for (let pass = 0; pass < 3; pass++) {
-    const next = pagedScale()
-    if (pass > 0 && Math.abs(next - curScale.value) < 0.001) break
+    const next = pagedScale(pages)
+    if (Math.abs(next - curScale.value) < 0.001) break
     curScale.value = next
     await nextTick()
-    if (!readerAlive) return
+    if (!readerAlive || epoch !== pagedGotoEpoch) return
   }
   if (pages !== pagedPages.value) return
   syncRasterView()
@@ -445,20 +560,25 @@ async function renderPaged() {
     const { key } = rasterTargetFor(page, w, h, 0, DPR())
     bitmapCache.pin(key)
   }
-  // 页组切换会创建新的 holder；位图缓存可复用，DOM 挂载状态不可复用。
-  for (const page of pages) renderedScale.delete(page)
-  await nextTick()
-  if (!readerAlive) return
+  const unmounted = pages.filter(page => {
+    const holder = holderOf(page)
+    return !(renderedScale.get(page) === renderKeyFor(page, curScale.value) && holder && (holder.querySelector('canvas')?.width ?? 0) > 0)
+  })
+  if (unmounted.length > 0) {
+    for (const page of unmounted) renderedScale.delete(page)
+    await nextTick()
+    if (!readerAlive || epoch !== pagedGotoEpoch) return
+  }
   await Promise.all(pages.map(async page => {
     // 模式切换时，旧滚动 holder 可能仍有同页渲染任务；等它收尾后再画入新 holder。
     // 超出约 2 秒视为卡死的旧任务, 不阻塞本轮页组渲染。
     for (let ticks = 0; rendering.has(page) && ticks < 120 && readerAlive; ticks++) {
       await new Promise(resolve => setTimeout(resolve, 16))
     }
-    if (!readerAlive || revision !== rasterRevision) return
+    if (!readerAlive || epoch !== pagedGotoEpoch || revision !== rasterRevision) return
     await renderScrollPage(page).catch(reportRasterError)
   }))
-  if (!readerAlive || revision !== rasterRevision) return
+  if (!readerAlive || epoch !== pagedGotoEpoch || revision !== rasterRevision) return
   pagedBox.value?.scrollTo({ top: 0, left: 0 })
   considerPdfEndOffer()
   const nextKey = pages.join(',')
@@ -481,8 +601,10 @@ async function renderPaged() {
 }
 
 let lastRenderedPagedKey = ''
+let pagedGotoEpoch = 0
 
 async function pagedGoto(page: number) {
+  const epoch = ++pagedGotoEpoch
   const pages = spreadOf(page)
   const next = pages[0]
   pageInput.value = String(next)
@@ -490,9 +612,38 @@ async function pagedGoto(page: number) {
     await renderPaged()
     return
   }
+  const targetScale = pagedScale(pages)
+  const readyCanvases = new Map<number, { renderKey: string; canvas: HTMLCanvasElement }>()
+  if (pdm && targetScale > 0) {
+    await Promise.all(pages.map(async p => {
+      const canvas = await renderBitmapCanvas(p, targetScale, 0).catch(err => {
+        reportRasterError(err)
+        return null
+      })
+      if (canvas && canvas.width > 0) {
+        readyCanvases.set(p, { renderKey: renderKeyFor(p, targetScale), canvas })
+      }
+    }))
+  }
+  if (!readerAlive || epoch !== pagedGotoEpoch) return
   selection.value = null
   currentPage.value = next
+  if (targetScale > 0) curScale.value = targetScale
   await nextTick()
+  if (!readerAlive || epoch !== pagedGotoEpoch) return
+  for (const p of pages) {
+    const entry = readyCanvases.get(p)
+    const holder = entry ? holderOf(p) : undefined
+    if (entry && holder && entry.canvas.width > 0 && Math.abs(targetScale - curScale.value) < 0.001) {
+      holder.querySelector('.p-canvas')?.replaceChildren(entry.canvas)
+      renderedScale.set(p, entry.renderKey)
+      if (!mountedPages.has(p)) {
+        mountedPages.add(p)
+        syncMountedPageSet()
+      }
+      renderPdmLinks(holder, p)
+    }
+  }
   await renderPaged()
 }
 
@@ -514,6 +665,7 @@ async function syncPdfLayout() {
   laidOut = next
   // 重排版式 (reflow) 不分翻页 / 滚动, 回到原版时按当时的生效值排
   if (pdfLayout.value !== 'original') return
+  pagedGotoEpoch++
   renderedScale.clear()
   await nextTick()
   if (modeChanged) {
@@ -695,8 +847,21 @@ function schedulePrefetchRender(pages: number[], cacheOnly = false) {
 
 function onScroll() {
   if (einkRuntime.value) {
-    onyxEpd.enterFastMode('scroll', 'du')
-    onyxEpd.scheduleExitFastMode(180)
+    if (performance.now() < discreteScrollUntil) {
+      if (!discreteScrollNotified) {
+        discreteScrollNotified = true
+        requestAnimationFrame(() => {
+          if (readerAlive) onyxEpd.notifyPageTurn()
+        })
+      }
+    } else {
+      const now = performance.now()
+      if (now - lastScrollFastModeAt >= 80) {
+        lastScrollFastModeAt = now
+        onyxEpd.enterFastMode('scroll', 'du')
+        onyxEpd.scheduleExitFastMode(180)
+      }
+    }
   }
   if (scrollScheduled) return
   scrollScheduled = true
@@ -732,7 +897,13 @@ function pageTop(n: number): number {
 function scrollGoto(n: number, smooth = false, yOffsetPx = 0) {
   const clamped = Math.min(Math.max(1, n || 1), pageCount.value)
   const useSmooth = smooth && !einkRuntime.value
-  scroller.value?.scrollTo({ top: Math.max(0, pageTop(clamped) + yOffsetPx), behavior: useSmooth ? 'smooth' : 'auto' })
+  const el = scroller.value
+  if (!el) return
+  const prevTop = el.scrollTop
+  const nextTop = Math.max(0, pageTop(clamped) + yOffsetPx)
+  if (Math.abs(nextTop - prevTop) > 0.5) beginDiscreteScrollTurn()
+  el.scrollTo({ top: nextTop, behavior: useSmooth ? 'smooth' : 'auto' })
+  if (Math.abs(el.scrollTop - prevTop) <= 0.5) discreteScrollUntil = 0
 }
 
 function gotoPage(n: number, smooth = false, yOffsetPx = 0) {
@@ -743,6 +914,7 @@ function gotoPage(n: number, smooth = false, yOffsetPx = 0) {
 }
 
 async function applyZoom(next: PdfZoom) {
+  pagedGotoEpoch++
   zoom.value = next
   localStorage.setItem(ZOOM_KEY, String(next))
   // 先让适配模式的无边距样式生效，再读取 clientWidth/clientHeight 计算精确倍率。
@@ -1063,6 +1235,7 @@ let relayoutSession = 0
 /** 重算缩放并保持当前页锚点 (页内比例) */
 async function relayout(force = false) {
   cancelPdfEndNavigation()
+  pagedGotoEpoch++
   const el = scroller.value
   if (!el) return
   const next = typeof zoom.value === 'number' ? fixedZoomScale(zoom.value) : fitScale(zoom.value)
@@ -1162,6 +1335,12 @@ function prevPage() {
   if (pdfLayout.value === 'reflow') {
     if (einkRuntime.value) scrollByScreen(-1)
     else reflowStep(-1)
+  } else if (bookPaged.value && academicTwoColEnabled.value && spreadMode.value === 'single') {
+    const step = nextAcademicStep(currentPage.value, academicQuadrant.value, pageCount.value, -1)
+    if (!step) return
+    academicQuadrant.value = step.quadrant
+    if (step.page !== currentPage.value) void pagedGoto(step.page)
+    else if (einkRuntime.value) onyxEpd.notifyPageTurn()
   } else if (bookPaged.value) {
     void pagedGoto(pagedPages.value[0] - 1)
   } else {
@@ -1173,6 +1352,12 @@ function nextPage() {
   if (pdfLayout.value === 'reflow') {
     if (einkRuntime.value) scrollByScreen(1)
     else reflowStep(1)
+  } else if (bookPaged.value && academicTwoColEnabled.value && spreadMode.value === 'single') {
+    const step = nextAcademicStep(currentPage.value, academicQuadrant.value, pageCount.value, 1)
+    if (!step) return
+    academicQuadrant.value = step.quadrant
+    if (step.page !== currentPage.value) void pagedGoto(step.page)
+    else if (einkRuntime.value) onyxEpd.notifyPageTurn()
   } else if (bookPaged.value) {
     const next = (pagedPages.value.at(-1) ?? currentPage.value) + 1
     if (next <= pageCount.value) void pagedGoto(next)
@@ -1900,6 +2085,8 @@ const pdfSearchRectStyle = (page: number, r: HlRect) => {
 
 const liveSel = ref<{ page: number; a: number; b: number } | null>(null)
 let dragSel: { page: number; anchor: number; moved: boolean } | null = null
+let touchSelTimer: ReturnType<typeof setTimeout> | undefined
+let touchSelPending: { pointerId: number; page: number; anchor: number; x: number; y: number } | null = null
 let suppressClick = false
 let panDrag: {
   viewport: HTMLElement
@@ -1938,9 +2125,12 @@ function boundaryAt(page: number, clientX: number, clientY: number, clampToPage 
   const holder = holderOf(page)
   if (!holder || !pdm) return -1
   const hb = holder.getBoundingClientRect()
+  const dims = dimensionsOf(page)
   const display = displaySizeOf(page)
-  const x = (clientX - hb.left) / display.sx
-  const y = (clientY - hb.top) / display.sy
+  const sx = hb.width > 0 && dims.w > 0 ? hb.width / dims.w : display.sx
+  const sy = hb.height > 0 && dims.h > 0 ? hb.height / dims.h : display.sy
+  const x = (clientX - hb.left) / sx
+  const y = (clientY - hb.top) / sy
   const model = pdm.text(page - 1)
   if (clampToPage) {
     if (y < 0) return 0
@@ -1952,8 +2142,30 @@ function boundaryAt(page: number, clientX: number, clientY: number, clampToPage 
   return hitBoundary(model, x, y)
 }
 
+function clearTouchSelPending() {
+  if (touchSelTimer !== undefined) {
+    clearTimeout(touchSelTimer)
+    touchSelTimer = undefined
+  }
+  touchSelPending = null
+  window.removeEventListener('pointermove', onTouchSelMove)
+  window.removeEventListener('pointerup', clearTouchSelPending)
+  window.removeEventListener('pointercancel', clearTouchSelPending)
+}
+
+function onTouchSelMove(e: PointerEvent) {
+  if (!touchSelPending || e.pointerId !== touchSelPending.pointerId) return
+  if (Math.hypot(e.clientX - touchSelPending.x, e.clientY - touchSelPending.y) > 10) {
+    clearTouchSelPending()
+  }
+}
+
 function onScrollerPointerDown(e: PointerEvent) {
-  if (!pdm || scribbleEnabled.value) return
+  clearTouchSelPending()
+  if (!pdm) return
+  if (e.pointerType !== 'touch') {
+    if (scribbleEnabled.value) return
+  }
   if (e.button === 1 || e.button === 2) {
     const viewport = e.currentTarget as HTMLElement | null
     if (!viewport) return
@@ -1979,6 +2191,26 @@ function onScrollerPointerDown(e: PointerEvent) {
   const page = Number(holder.dataset.page)
   const b = boundaryAt(page, e.clientX, e.clientY)
   if (b < 0) return
+  if (e.pointerType === 'touch') {
+    touchSelPending = { pointerId: e.pointerId, page, anchor: b, x: e.clientX, y: e.clientY }
+    window.addEventListener('pointermove', onTouchSelMove)
+    window.addEventListener('pointerup', clearTouchSelPending)
+    window.addEventListener('pointercancel', clearTouchSelPending)
+    touchSelTimer = setTimeout(() => {
+      const pending = touchSelPending
+      clearTouchSelPending()
+      if (!pending || !pdm || scribbleEnabled.value) return
+      dragSel = { page: pending.page, anchor: pending.anchor, moved: true }
+      const maxCount = pdm.text(pending.page - 1).count
+      if (maxCount > 0) {
+        const a = Math.min(pending.anchor, Math.max(0, maxCount - 1))
+        liveSel.value = { page: pending.page, a, b: Math.min(a + 1, maxCount) }
+      }
+      window.addEventListener('pointermove', onDragMove)
+      window.addEventListener('pointerup', onDragUp, { once: true })
+    }, 350)
+    return
+  }
   dragSel = { page, anchor: b, moved: false }
   // 不用 pointer capture (会把 click/dblclick 兼容事件重定向到捕获元素,
   // 打断双击取词与点击高亮), 拖拽期间挂 window 监听
@@ -2084,7 +2316,6 @@ function touchDistance(touches: TouchList): number {
 }
 
 function onPdfTouchStart(e: TouchEvent) {
-  if (scribbleEnabled.value) return
   if (e.touches.length >= 2) {
     onyxEpd.enterFastMode('pdf-zoom', 'du')
     touchGesture = {
@@ -2111,7 +2342,7 @@ function onPdfTouchStart(e: TouchEvent) {
 }
 
 function onPdfTouchMove(e: TouchEvent) {
-  if (scribbleEnabled.value || !touchGesture || e.touches.length < 2) return
+  if (!touchGesture || e.touches.length < 2) return
   e.preventDefault()
   const distance = touchDistance(e.touches)
   if (!touchGesture.lastDistance) {
@@ -2129,10 +2360,6 @@ function onPdfTouchMove(e: TouchEvent) {
 }
 
 function onPdfTouchEnd(e: TouchEvent) {
-  if (scribbleEnabled.value) {
-    touchGesture = null
-    return
-  }
   const gesture = touchGesture
   if (!gesture) return
   if (gesture.pinching) {
@@ -2276,6 +2503,31 @@ async function addHighlight(color: string, withNote = false) {
   const saved = { ...rec, id }
   annotations.value.push(saved)
   toast(t('reader.highlighted'), 'success')
+}
+
+async function savePdfAiReplyToNote(payload: { page: number; content: string }) {
+  const note = payload.content.trim()
+  if (!note) return
+  try {
+    const storage = await getStorage()
+    const page = Number.isSafeInteger(payload.page) && payload.page >= 1 ? payload.page : currentPage.value
+    const rec: Omit<AnnotationRec, 'id'> = {
+      bookId,
+      kind: 'highlight',
+      cfi: encodeLoc(page, []),
+      text: `${meta.value?.title ?? 'PDF'} · P${page}`,
+      note,
+      color: 'yellow',
+      createdAt: Date.now(),
+    }
+    const id = await storage.addAnnotation(rec)
+    if (readerAlive) {
+      annotations.value.push({ ...rec, id })
+      toast(settings.language === 'en' ? 'Saved to book notes' : '已存入本书笔记', 'success')
+    }
+  } catch (err) {
+    toast(`${t('common.saveFailed')}: ${err instanceof Error ? err.message : String(err)}`, 'error')
+  }
 }
 
 function clampPop(x: number, y: number) {
@@ -2438,7 +2690,8 @@ function liveRectStyle(page: number, r: HlRect) {
 
 /** 点击命中已有高亮 → 打开想法编辑 (高亮矩形不拦截事件, 以免影响划词) */
 function onHolderClick(e: MouseEvent, page: number) {
-  if (scribbleEnabled.value) return
+  const ptrType = (e as PointerEvent).pointerType
+  if (scribbleEnabled.value && (ptrType === 'pen' || ptrType === 'eraser')) return
   if (suppressClick) {
     suppressClick = false
     return
@@ -2448,9 +2701,12 @@ function onHolderClick(e: MouseEvent, page: number) {
   const holder = holderOf(page)
   if (!holder) return
   const hb = holder.getBoundingClientRect()
+  const dims = dimensionsOf(page)
   const display = displaySizeOf(page)
-  const px = (e.clientX - hb.left) / display.sx
-  const py = (e.clientY - hb.top) / display.sy
+  const sx = hb.width > 0 && dims.w > 0 ? hb.width / dims.w : display.sx
+  const sy = hb.height > 0 && dims.h > 0 ? hb.height / dims.h : display.sy
+  const px = (e.clientX - hb.left) / sx
+  const py = (e.clientY - hb.top) / sy
   const hit = pageHls.value.get(page)?.find(
     ({ r }) => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h,
   )
@@ -3184,8 +3440,12 @@ function scrollViewportBy(dx: number, dy: number, smooth = false): boolean {
   if (!viewport) return false
   const left = viewport.scrollLeft
   const top = viewport.scrollTop
+  const moved = Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5
+  if (viewport === scroller.value && moved) beginDiscreteScrollTurn()
   viewport.scrollBy({ left: dx, top: dy, behavior: smooth && !einkRuntime.value ? 'smooth' : 'auto' })
-  return Math.abs(viewport.scrollLeft - left) > 0.5 || Math.abs(viewport.scrollTop - top) > 0.5
+  const didMove = Math.abs(viewport.scrollLeft - left) > 0.5 || Math.abs(viewport.scrollTop - top) > 0.5
+  if (viewport === scroller.value && !didMove) discreteScrollUntil = 0
+  return didMove
 }
 
 function scrollByScreen(dir: 1 | -1, smooth = false) {
@@ -3526,7 +3786,11 @@ onMounted(async () => {
   try {
     const storage = await getStorage()
     if (!readerAlive) return
-    const book = await storage.getBook(bookId)
+    const [book, storedAnnotations, fileResult] = await Promise.all([
+      storage.getBook(bookId),
+      storage.listAnnotations(bookId).catch(() => [] as AnnotationRec[]),
+      storage.getBookFile(bookId).catch(err => ({ __err: err })),
+    ])
     if (!readerAlive) return
     meta.value = book
     if (!meta.value) {
@@ -3541,13 +3805,16 @@ onMounted(async () => {
       void router.replace(`/read/${bookId}`)
       return
     }
-    const storedAnnotations = await storage.listAnnotations(bookId)
-    if (!readerAlive) return
     annotations.value = storedAnnotations.filter(a => decodeLoc(a.cfi))
-    const blob = await storage.getBookFile(bookId)
+    if (fileResult && typeof fileResult === 'object' && '__err' in fileResult) {
+      throw fileResult.__err
+    }
+    const blob = fileResult as Blob
     nativeSpeechBlob = blob
     if (!readerAlive) return
     sourcePdfBlob = blob.slice(0, blob.size, 'application/pdf')
+    rasterClient = new PdfRasterClient(sourcePdfBlob)
+    rasterClient.warm()
     const fileData = await blob.arrayBuffer()
     if (!readerAlive) return
     sourcePdfVersion.value = new TextDecoder('latin1')
@@ -3556,10 +3823,9 @@ onMounted(async () => {
     // 流式阅读已下线；读取旧设置时也必须回到原版 PDF。
     settings.pdf.layout = 'original'
     const opened = await PdfiumDoc.open(fileData)
-    if (!readerAlive) { opened.close(); return }
-    if (!opened.pages.length) { opened.close(); throw new Error(t('reader.cantOpenPdf')) }
+    if (!readerAlive) { opened.close(); rasterClient?.close(); rasterClient = null; return }
+    if (!opened.pages.length) { opened.close(); rasterClient?.close(); rasterClient = null; throw new Error(t('reader.cantOpenPdf')) }
     pdm = opened
-    rasterClient = new PdfRasterClient(sourcePdfBlob!)
     pageCount.value = pdm.pages.length
     pageDims.value = pdm.pages.map(page => ({ w: page.w, h: page.h }))
     baseDims.value = pageDims.value[0] ?? { w: 612, h: 792 }
@@ -3608,6 +3874,11 @@ onMounted(async () => {
     }
     if (!readerAlive) return
     markLaidOut()
+    if (einkRuntime.value) {
+      requestAnimationFrame(() => {
+        if (readerAlive) onyxEpd.repaint('regal')
+      })
+    }
     buildOutline()
     resizeObserver = new ResizeObserver(() => {
       clearTimeout(resizeTimer)
@@ -3686,6 +3957,7 @@ document.addEventListener('visibilitychange', onVisibilityCheckpoint)
 window.addEventListener('beforeunload', onPdfBeforeUnload)
 
 onBeforeUnmount(() => {
+  pagedGotoEpoch++
   syncPdfSleepCoverIfEnabled()
   void setKeepScreenOn(false)
   document.removeEventListener('visibilitychange', onVisibilityCheckpoint)
@@ -3716,6 +3988,7 @@ onBeforeUnmount(() => {
   clearTimeout(resizeTimer)
   clearTimeout(wheelPageReset)
   clearTimeout(pdfSearchTimer)
+  clearTouchSelPending()
   pdfSearchSession++
   thumbnailObserver?.disconnect()
   thumbnailObserver = null
@@ -3779,10 +4052,60 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="paper-context-actions">
+        <div v-if="!einkRuntime" class="paper-context-actions">
           <button class="btn btn-sm change-document" @click="handleNativeReaderBack">
             {{ t('reader.changeDocument') }}
           </button>
+        </div>
+      </div>
+
+      <div v-if="einkRuntime" class="eink-quick-strip" role="toolbar" aria-label="墨水屏快捷控制">
+        <button type="button" class="eink-quick-btn" @click="onyxEpd.repaint('gc')">全刷</button>
+        <button
+          v-if="frontLightState.supported"
+          type="button"
+          class="eink-quick-btn"
+          :class="{ active: pdfQuickLightOpen }"
+          @click="frontLightState = onyxFrontLight.refresh(); pdfQuickLightOpen = !pdfQuickLightOpen"
+        >前光</button>
+        <button
+          type="button"
+          class="eink-quick-btn"
+          :class="{ active: autoCropEnabled }"
+          :aria-pressed="autoCropEnabled"
+          @click="toggleAutoCrop"
+        >切白边</button>
+        <button
+          type="button"
+          class="eink-quick-btn"
+          :class="{ active: academicTwoColEnabled }"
+          :aria-pressed="academicTwoColEnabled"
+          @click="toggleAcademicTwoCol"
+        >双栏</button>
+        <button
+          type="button"
+          class="eink-quick-btn"
+          :class="{ active: scribbleEnabled }"
+          :aria-pressed="scribbleEnabled"
+          @click="scribbleEnabled = !scribbleEnabled"
+        >手写</button>
+      </div>
+      <div v-if="einkRuntime && pdfQuickLightOpen && frontLightState.supported" class="eink-light-popover card">
+        <div class="eink-light-presets">
+          <button type="button" class="eink-quick-btn" @click="applyPdfLightPreset('daylight')">日间</button>
+          <button type="button" class="eink-quick-btn" @click="applyPdfLightPreset('eyecare')">护眼</button>
+          <button type="button" class="eink-quick-btn" @click="applyPdfLightPreset('night')">夜间</button>
+          <button type="button" class="eink-quick-btn" @click="applyPdfLightPreset('off')">关闭</button>
+        </div>
+        <div class="eink-light-steppers">
+          <span>冷光 {{ frontLightState.cold }}%</span>
+          <button type="button" class="eink-quick-btn" @click="stepPdfLight('cold', -10)">−</button>
+          <button type="button" class="eink-quick-btn" @click="stepPdfLight('cold', 10)">+</button>
+          <template v-if="frontLightState.ctmSupported">
+            <span>暖光 {{ frontLightState.warm }}%</span>
+            <button type="button" class="eink-quick-btn" @click="stepPdfLight('warm', -10)">−</button>
+            <button type="button" class="eink-quick-btn" @click="stepPdfLight('warm', 10)">+</button>
+          </template>
         </div>
       </div>
 
@@ -3995,10 +4318,10 @@ onBeforeUnmount(() => {
           >
             <AppIcon name="notes" /><span>{{ t('reader.scribble') }}</span>
           </button>
-          <button class="icon-btn no-phone" :title="`${t('reader.print')} (${primaryShortcutLabel} P)`" @click="printDocument">
+          <button v-if="!einkRuntime" class="icon-btn no-phone" :title="`${t('reader.print')} (${primaryShortcutLabel} P)`" @click="printDocument">
             <AppIcon name="print" /><span>{{ t('reader.print') }}</span>
           </button>
-          <button class="icon-btn no-phone" :title="`${t('reader.slideshow')} (F5)`" @click="enterPresentation">
+          <button v-if="!einkRuntime" class="icon-btn no-phone" :title="`${t('reader.slideshow')} (F5)`" @click="enterPresentation">
             <AppIcon name="slideshow" /><span>{{ t('reader.slideshow') }}</span>
           </button>
           <button class="icon-btn" :title="`${t('reader.fullscreen')} (F)`" @click="toggleFullscreen">
@@ -4023,9 +4346,9 @@ onBeforeUnmount(() => {
               <button role="menuitem" @click="saveDocumentAs">{{ t('reader.saveAs') }}</button>
               <button role="menuitem" @click="openDocumentFolder">{{ t('reader.openFolder') }}</button>
               <button role="menuitem" @click="openProperties">{{ t('reader.properties') }}</button>
-              <button role="menuitem" @click="printDocument(); moreMenu = false">{{ t('reader.print') }}</button>
-              <button role="menuitem" @click="enterPresentation(); moreMenu = false">{{ t('reader.slideshow') }}</button>
-              <button role="menuitem" @click="toggleShortcutGuide(); moreMenu = false">{{ t('reader.keyboardShortcuts') }}</button>
+              <button v-if="!einkRuntime" role="menuitem" @click="printDocument(); moreMenu = false">{{ t('reader.print') }}</button>
+              <button v-if="!einkRuntime" role="menuitem" @click="enterPresentation(); moreMenu = false">{{ t('reader.slideshow') }}</button>
+              <button v-if="!einkRuntime" role="menuitem" @click="toggleShortcutGuide(); moreMenu = false">{{ t('reader.keyboardShortcuts') }}</button>
               <button
                 role="menuitemcheckbox"
                 class="more-check"
@@ -4296,9 +4619,8 @@ onBeforeUnmount(() => {
           @contextmenu.prevent
         >
           <div class="spread-host">
+            <div v-for="n in pagedPages" :key="n" class="p-crop-clip" :style="cropClipStyleFor(n)">
             <div
-              v-for="n in pagedPages"
-              :key="n"
               class="p-holder"
               :data-page="n"
               :style="holderStyleFor(n)"
@@ -4335,6 +4657,7 @@ onBeforeUnmount(() => {
                 :active="n === currentPage"
                 :modal-open="pdfModalOrPopoverOpen"
               />
+            </div>
             </div>
           </div>
         </div>
@@ -4437,6 +4760,20 @@ onBeforeUnmount(() => {
                 :class="{ active: spreadMode === 'book' }"
                 @click="setSpreadMode('book')"
               >{{ t('reader.bookView') }}</button>
+            </div>
+            <div class="zoom-layout-row">
+              <button
+                type="button"
+                class="zoom-layout-chip"
+                :class="{ active: autoCropEnabled }"
+                @click="toggleAutoCrop"
+              >{{ settings.language === 'en' ? 'Auto Crop' : '自动切白边' }}</button>
+              <button
+                type="button"
+                class="zoom-layout-chip"
+                :class="{ active: academicTwoColEnabled }"
+                @click="toggleAcademicTwoCol"
+              >{{ settings.language === 'en' ? '2-Col Paper' : '双栏论文' }}</button>
             </div>
             <div class="zoom-layout-row">
               <button
@@ -4548,6 +4885,7 @@ onBeforeUnmount(() => {
           :source-loading="pdfAiSourceBusy"
           :source-error="pdfAiSourceError"
           @close="closePdfAssistant"
+          @save-note="savePdfAiReplyToNote"
         />
       </aside>
     </div>
@@ -4771,7 +5109,7 @@ onBeforeUnmount(() => {
         <button class="icon-btn" :title="t('common.stop')" @click="autoPanel = false; stopAutoRead()" :aria-label="t('common.stop')"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M6.3 6.3a1 1 0 0 1 1.4 0L12 10.58l4.3-4.3a1 1 0 1 1 1.4 1.42L13.42 12l4.3 4.3a1 1 0 0 1-1.42 1.4L12 13.42l-4.3 4.3a1 1 0 0 1-1.4-1.42L10.58 12l-4.3-4.3a1 1 0 0 1 0-1.4z"/></svg></button>
       </section>
     </Transition>
-    <PdfReadingAssistant v-if="meta && !loading && !error && !widePdfViewport" :open="pdfAiOpen" :book-title="meta.title" :book-author="meta.author" :page-number="pdfAiPage" :source-text="pdfAiText" :source-loading="pdfAiSourceBusy" :source-error="pdfAiSourceError" @close="closePdfAssistant" />
+    <PdfReadingAssistant v-if="meta && !loading && !error && !widePdfViewport" :open="pdfAiOpen" :book-title="meta.title" :book-author="meta.author" :page-number="pdfAiPage" :source-text="pdfAiText" :source-loading="pdfAiSourceBusy" :source-error="pdfAiSourceError" @close="closePdfAssistant" @save-note="savePdfAiReplyToNote" />
   </div>
 </template>
 
@@ -5785,6 +6123,10 @@ onBeforeUnmount(() => {
   border-radius: 1px;
   mix-blend-mode: multiply;
 }
+.paper.lr-eink .p-sel-rect {
+  background: rgba(0, 0, 0, 0.14);
+  mix-blend-mode: normal;
+}
 /* 深色模式下禁止 multiply 导致像素相乘变全黑 */
 .paper[data-reader-theme='dark'] .p-sel-rect {
   background: rgba(106, 155, 255, 0.4);
@@ -6108,6 +6450,43 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   opacity: 1;
   align-self: flex-start;
+}
+.eink-quick-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border, #bbbbbb);
+  background: var(--card, #ffffff);
+}
+.eink-quick-btn {
+  min-height: 40px;
+  padding: 4px 12px;
+  border: 1.5px solid currentColor;
+  background: var(--card, #ffffff);
+  color: var(--text, #111111);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.eink-quick-btn.active {
+  background: var(--text, #000000);
+  color: var(--bg, #ffffff);
+}
+.eink-light-popover {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border, #bbbbbb);
+}
+.eink-light-presets,
+.eink-light-steppers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .pdf-ai-dock {
   flex: 0 0 min(400px, 38%);

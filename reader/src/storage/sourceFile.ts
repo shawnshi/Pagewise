@@ -44,5 +44,8 @@ export async function readReferencedFile(ref: BookSourceRef): Promise<Blob> {
   validateSourceRef(ref)
   const { readMonitoredFile } = await import('../services/monitoredFolder')
   const bytes = await retryWhileBusy(() => readMonitoredFile(ref.folderId, ref.documentId))
-  return new Blob([new Uint8Array(bytes)])
+  const buffer = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes.buffer
+    : new Uint8Array(bytes)
+  return new Blob([buffer])
 }

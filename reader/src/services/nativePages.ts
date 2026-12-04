@@ -3,7 +3,6 @@ import { invoke } from '@tauri-apps/api/core'
 import type { Pinia } from 'pinia'
 import type { Router } from 'vue-router'
 import { getStorage } from '../storage'
-import { useLibrary } from '../stores/library'
 import { useSettings } from '../stores/settings'
 import { createNativeManagementActions } from './nativeManagementActions'
 import { createNativeBookTocActions } from './nativeBookTocAction'
@@ -62,6 +61,12 @@ export async function initializeNativePages(router: Router, pinia: Pinia): Promi
     })().catch(() => { toast('原生操作消息未完成，请保留当前输入并核对。', 'error') })
   }
   const onStateChanged = () => { void recover().catch(() => toast('设置尚有未保存内容或提交结果未确认；请先核对，不能自动丢弃。', 'error', 12000)) }
+  const onLibraryMutated = () => {
+    void import('../storage/index.ts')
+      .then(m => m.getStorage())
+      .then(s => (s as { invalidateBooksCache?: () => void }).invalidateBooksCache?.())
+      .catch(() => {})
+  }
   const onNavigate = (event: Event) => {
     void (async () => {
       const path = jsonObject((event as CustomEvent).detail).path
@@ -72,7 +77,6 @@ export async function initializeNativePages(router: Router, pinia: Pinia): Promi
         if (typeof back === 'string' && safePath(back)) router.back()
         else await router.push('/library')
       } else {
-        if (/^\/read(?:\/|-pdf\/)/.test(path)) await useLibrary(pinia).refresh()
         await router.push(path)
       }
     })().catch(() => toast('导航未完成；请先核对未保存设置或当前输入。', 'error'))
@@ -80,6 +84,7 @@ export async function initializeNativePages(router: Router, pinia: Pinia): Promi
   window.addEventListener('pagewise-native-action', onAction)
   window.addEventListener('pagewise-native-navigate', onNavigate)
   window.addEventListener('pagewise-native-state-changed', onStateChanged)
+  window.addEventListener('pagewise-library-mutated', onLibraryMutated)
   try {
     const ready = jsonObject(await invoke('native_page', { action: 'ready', payload: { handlers: Object.keys(actions) } }))
     if (ready.ready !== true || ready.version !== 1 || typeof ready.session !== 'string' || ready.visibilityLeaseMs !== 30_000) throw stateError('invalid_native_receipt')
@@ -89,6 +94,7 @@ export async function initializeNativePages(router: Router, pinia: Pinia): Promi
     window.removeEventListener('pagewise-native-action', onAction)
     window.removeEventListener('pagewise-native-navigate', onNavigate)
     window.removeEventListener('pagewise-native-state-changed', onStateChanged)
+    window.removeEventListener('pagewise-library-mutated', onLibraryMutated)
     throw error // Never mount legacy management/settings after a native initialization failure.
   }
 }

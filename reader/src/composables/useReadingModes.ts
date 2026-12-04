@@ -1102,6 +1102,19 @@ export function useReadingModes(opts: UseReadingModesOptions) {
     syncVeil()
   }
 
+  let einkPageTurnRaf = 0
+  function scheduleEinkPageTurn() {
+    if (typeof requestAnimationFrame !== 'function') {
+      onyxEpd.notifyPageTurn()
+      return
+    }
+    if (einkPageTurnRaf) return
+    einkPageTurnRaf = requestAnimationFrame(() => {
+      einkPageTurnRaf = 0
+      if (!disposed) onyxEpd.notifyPageTurn()
+    })
+  }
+
   /** foliate relocate 的 e.detail */
   function onRelocate(detail: { range?: Range | null; reason?: string } | null | undefined) {
     if (isContinuous()) {
@@ -1110,11 +1123,15 @@ export function useReadingModes(opts: UseReadingModesOptions) {
       const slot = doc ? contentOf(doc) : null
       if (slot) followPrimary(slot.doc, slot.index)
       if (einkActive.value || einkDevice) {
-        onyxEpd.enterFastMode('scroll', 'du')
-        onyxEpd.scheduleExitFastMode(180)
+        if (detail?.reason === 'scroll') {
+          onyxEpd.enterFastMode('scroll', 'du')
+          onyxEpd.scheduleExitFastMode(180)
+        } else if (detail?.reason === 'page') {
+          scheduleEinkPageTurn()
+        }
       }
     } else if ((einkActive.value || einkDevice) && detail?.reason === 'page') {
-      onyxEpd.notifyPageTurn()
+      scheduleEinkPageTurn()
     }
     controller.value?.onRelocate(detail?.range ?? null)
     if (wordGuideActive.value) syncWordGuide(detail?.range?.startContainer?.ownerDocument ?? null, detail?.range ?? null)
@@ -1209,6 +1226,10 @@ export function useReadingModes(opts: UseReadingModesOptions) {
   function dispose() {
     if (disposed) return
     disposed = true
+    if (einkPageTurnRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(einkPageTurnRaf)
+      einkPageTurnRaf = 0
+    }
     controller.value?.dispose()
     controller.value = null
     disposeWordGuides()

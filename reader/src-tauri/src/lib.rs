@@ -65,20 +65,24 @@ fn take_open_files(state: tauri::State<'_, OpenFilesState>) -> Vec<String> {
 }
 
 #[tauri::command]
-fn read_open_file(
+async fn read_open_file(
     state: tauri::State<'_, OpenFilesState>,
     path: String,
 ) -> Result<tauri::ipc::Response, String> {
     if !state.0.lock().unwrap().allowed.contains(&path) {
         return Err("未获授权的文件".into());
     }
-    let file = Path::new(&path);
-    if !file.is_file() || !is_supported_path(file) {
-        return Err("无效或不支持的文件".into());
-    }
-    std::fs::read(file)
-        .map(tauri::ipc::Response::new)
-        .map_err(|error| format!("读取文件失败: {error}"))
+    let file_path = Path::new(&path).to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !file_path.is_file() || !is_supported_path(&file_path) {
+            return Err("无效或不支持的文件".into());
+        }
+        std::fs::read(&file_path)
+            .map(tauri::ipc::Response::new)
+            .map_err(|error| format!("读取文件失败: {error}"))
+    })
+    .await
+    .map_err(|error| format!("读取文件任务异常: {error}"))?
 }
 
 #[cfg(test)]

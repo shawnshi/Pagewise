@@ -4,16 +4,19 @@ import { RouterLink } from 'vue-router'
 import { aiConfigured, chatStream, type AiMessage } from '../services/ai'
 import { EinkStreamAggregator } from '../services/einkStreamAggregator'
 import { buildPdfAssistantMessages, PDF_AI_CONTEXT_LIMIT, PDF_AI_QUESTION_LIMIT, PDF_AI_REPLY_LIMIT, PDF_AI_TIMEOUT_MS } from '../services/pdfReadingAssistant'
+import { renderAiMarkdown } from '../services/aiMarkdown'
 import { useSettings } from '../stores/settings'
 import { t } from '../i18n'
 
 const props = defineProps<{ open: boolean; bookTitle: string; bookAuthor?: string; pageNumber: number; sourceText: string; sourceLoading: boolean; sourceError?: string; docked?: boolean }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; saveNote: [payload: { page: number; content: string }] }>()
 const settings = useSettings()
 const configured = computed(() => aiConfigured())
 type Message = { role: 'user' | 'assistant'; content: string; state: 'done' | 'streaming' | 'error' | 'stopped' }
 const messages = ref<Message[]>([])
 const contextText = ref(props.sourceText.slice(0, PDF_AI_CONTEXT_LIMIT))
+const contextExpanded = ref(false)
+const syncedPage = ref(props.pageNumber)
 const question = ref('')
 const questionInput = ref<HTMLTextAreaElement | null>(null)
 const messagesEl = ref<HTMLElement | null>(null)
@@ -56,15 +59,40 @@ function onQuestionEnter(event: KeyboardEvent) {
   event.preventDefault()
   void send()
 }
+const quickChips = computed(() => (
+  settings.language === 'en'
+    ? ['Summarize page', 'Break down concepts', 'Bilingual glossary']
+    : ['总结本页要点', '拆解核心概念', '中英术语对照']
+))
+const needsContextSync = computed(() => (
+  !streaming.value &&
+  !props.sourceLoading &&
+  (props.pageNumber !== syncedPage.value || props.sourceText.slice(0, PDF_AI_CONTEXT_LIMIT) !== contextText.value)
+))
+function syncContextToCurrentPage() {
+  if (streaming.value) return
+  contextText.value = props.sourceText.slice(0, PDF_AI_CONTEXT_LIMIT)
+  syncedPage.value = props.pageNumber
+  error.value = ''
+}
+function askQuickChip(chip: string) {
+  if (streaming.value || props.sourceLoading || !configured.value) return
+  question.value = chip
+  void send()
+}
 watch(() => [props.pageNumber, props.sourceText] as const, () => {
   if (!streaming.value && messages.value.length === 0) {
     contextText.value = props.sourceText.slice(0, PDF_AI_CONTEXT_LIMIT)
+    syncedPage.value = props.pageNumber
     error.value = ''
   }
 })
 watch(() => props.open, async open => {
   if (!open) { stopReply(); return }
-  if (!messages.value.length) contextText.value = props.sourceText.slice(0, PDF_AI_CONTEXT_LIMIT)
+  if (!messages.value.length) {
+    contextText.value = props.sourceText.slice(0, PDF_AI_CONTEXT_LIMIT)
+    syncedPage.value = props.pageNumber
+  }
   await nextTick()
   if (props.open && !settings.readingMode.eink.enabled) questionInput.value?.focus({ preventScroll: true })
 })
@@ -150,7 +178,20 @@ async function send() {
     </header>
     <p class="pdf-ai-scope">{{ t('ai.pdfScope') }}</p>
     <p v-if="!configured" class="pdf-ai-hint">{{ t('ai.pdfNeedConfig') }} <RouterLink to="/settings">{{ t('ai.goSettings') }}</RouterLink></p>
-    <label class="pdf-ai-field">
+    <div class="pdf-ai-context-bar">
+      <button type="button" class="btn btn-sm" @click="contextExpanded = !contextExpanded">
+        {{ contextExpanded
+          ? (settings.language === 'en' ? 'Hide excerpt' : '收起摘录')
+          : (settings.language === 'en' ? `Excerpt · P${syncedPage} (${contextText.length})` : `查看/编辑第 ${syncedPage} 页摘录 (${contextText.length})`) }}
+      </button>
+      <button
+        v-if="needsContextSync"
+        type="button"
+        class="btn btn-sm btn-primary"
+        @click="syncContextToCurrentPage"
+      >{{ settings.language === 'en' ? `Sync to P${pageNumber}` : `同步到当前第 ${pageNumber} 页` }}</button>
+    </div>
+    <label v-show="contextExpanded" class="pdf-ai-field">
       <span>{{ t('ai.pdfContext') }} ({{ contextText.length }}/{{ PDF_AI_CONTEXT_LIMIT }})</span>
       <textarea v-model="contextText" class="input" rows="4" :maxlength="PDF_AI_CONTEXT_LIMIT" :disabled="streaming || sourceLoading" :aria-label="t('ai.pdfContext')" data-testid="pdf-ai-context" />
     </label>
@@ -160,10 +201,19 @@ async function send() {
     <div ref="messagesEl" class="pdf-ai-messages" role="log" :aria-label="t('ai.title')" aria-live="off">
       <article v-for="(message, index) in messages" :key="index" class="pdf-ai-message" :data-role="message.role" :data-state="message.state">
         <strong>{{ message.role === 'user' ? t('ai.pdfYou') : t('ai.title') }}</strong>
-        <p>{{ message.content }}</p>
+        <div v-if="message.role === 'assistant'" class="pdf-ai-md" v-html="renderAiMarkdown(message.content)" />
+        <p v-else>{{ message.content }}</p>
+        <div v-if="message.role === 'assistant' && message.state === 'done' && message.content.trim()" class="pdf-ai-msg-actions">
+          <button type="button" class="btn btn-sm" @click="emit('saveNote', { page: syncedPage, content: message.content })">
+            {{ settings.language === 'en' ? 'Save to book notes' : '存入本书笔记' }}
+          </button>
+        </div>
         <small v-if="message.state === 'stopped'">{{ t('ai.pdfStopped') }}</small>
         <small v-else-if="message.state === 'error'">{{ t('ai.pdfIncomplete') }}</small>
       </article>
+    </div>
+    <div v-if="!streaming && configured && contextText.trim()" class="pdf-ai-chips">
+      <button v-for="chip in quickChips" :key="chip" type="button" class="btn btn-sm" @click="askQuickChip(chip)">{{ chip }}</button>
     </div>
     <p v-if="error" class="pdf-ai-error" role="alert">{{ error }}</p>
     <label class="pdf-ai-field">
@@ -199,5 +249,18 @@ async function send() {
 .pdf-ai-message small, .pdf-ai-error { font-weight: 600; }
 .pdf-ai-error { border-inline-start: 3px solid currentColor; padding-inline-start: 8px; }
 .pdf-reading-assistant button { min-block-size: 48px; }
+.pdf-ai-context-bar, .pdf-ai-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.pdf-ai-msg-actions { margin-top: 6px; }
+.pdf-ai-md { margin: 6px 0; font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; }
+.pdf-ai-md :deep(p) { margin: 0 0 8px; }
+.pdf-ai-md :deep(p:last-child) { margin-bottom: 0; }
+.pdf-ai-md :deep(ul), .pdf-ai-md :deep(ol) { margin: 6px 0; padding-left: 20px; }
+.pdf-ai-md :deep(blockquote) { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--border-strong); }
+.pdf-ai-md :deep(pre) { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border); overflow-x: auto; white-space: pre-wrap; font-size: 13px; }
+.pdf-ai-md :deep(code) { font-family: monospace; font-size: 0.92em; padding: 1px 4px; border: 1px solid var(--border); }
+.pdf-ai-md :deep(pre code) { padding: 0; border: 0; }
+.pdf-ai-md :deep(h1), .pdf-ai-md :deep(h2), .pdf-ai-md :deep(h3), .pdf-ai-md :deep(h4) { margin: 8px 0 4px; font-size: 15px; font-weight: 700; }
+.pdf-ai-md :deep(table) { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 13px; }
+.pdf-ai-md :deep(th), .pdf-ai-md :deep(td) { border: 1px solid var(--border); padding: 4px 6px; text-align: left; }
 .pdf-reading-assistant :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 </style>

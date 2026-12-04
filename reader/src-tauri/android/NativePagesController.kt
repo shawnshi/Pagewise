@@ -46,7 +46,15 @@ internal class NativePagesController(
 ) {
     companion object {
         private const val PAGE_SIZE = 30
-        private val images = ThreadPoolExecutor(2, 2, 10L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(64))
+        private val images =
+            ThreadPoolExecutor(
+                2,
+                2,
+                10L,
+                TimeUnit.SECONDS,
+                ArrayBlockingQueue<Runnable>(64),
+                ThreadPoolExecutor.DiscardOldestPolicy(),
+            )
         private val pages =
             linkedMapOf(
                 "library" to "藏书",
@@ -109,6 +117,8 @@ internal class NativePagesController(
     private val savedQueries = mutableMapOf<String, String>()
     private val savedNoteFilters = mutableMapOf<String, String>()
     private val savedOffsets = mutableMapOf<String, Int>()
+    private val savedScrollY = LinkedHashMap<String, Int>()
+    private var lastPreferencesRaw = ""
     private val draftPager = NativeDraftPager()
     private var manual = "README.md"
     private var manualAnchor = ""
@@ -721,6 +731,7 @@ internal class NativePagesController(
             savedQueries[prevKey] = query
             savedNoteFilters[prevKey] = noteFilter
             savedOffsets[prevKey] = offset
+            if (mounted) savedScrollY[prevKey] = scroll.scrollY
             val nextKey = routeStateKey(page, params)
             query = savedQueries[nextKey] ?: ""
             noteFilter = savedNoteFilters[nextKey] ?: "all"
@@ -780,6 +791,9 @@ internal class NativePagesController(
     }
 
     fun hide(force: Boolean = false) {
+        if (mounted && page.isNotEmpty()) {
+            savedScrollY[routeStateKey(page, params)] = scroll.scrollY
+        }
         if (!force) {
             closeEditorsAfterLeave()
         } else {
@@ -919,9 +933,12 @@ internal class NativePagesController(
         closeEditorsAfterLeave()
         dialogIntent++
         generation++
+        val renderEpoch = generation
         pageTotal = 0
         pageShown = 0
+        val routeKey = routeStateKey(page, params)
         val renderContent = {
+            val targetY = savedScrollY[routeKey] ?: 0
             frame()
             when (page) {
                 "library", "reading" -> books()
@@ -931,17 +948,44 @@ internal class NativePagesController(
                 "settings" -> settings()
                 "manual" -> manual()
             }
+            if (targetY > 0) {
+                scroll.post {
+                    if (!disposed && renderEpoch == generation && mounted) {
+                        scroll.scrollTo(0, targetY)
+                    }
+                }
+            }
         }
         if (preferences.length() > 0 && !preferencesStale) {
             applyPreferencesTheme()
             renderContent()
+        } else if (preferences.length() > 0 && preferencesStale) {
+            // Render immediately with last known preferences on resume from reader instead of blanking the shell.
+            applyPreferencesTheme()
+            renderContent()
+            val staleEpoch = generation
+            val prevRaw = lastPreferencesRaw
+            call("state.settingsGet") { state ->
+                if (disposed || staleEpoch != generation) return@call
+                val freshRaw = state.getString("raw")
+                preferences = JSONObject(freshRaw)
+                preferencesStale = false
+                lastPreferencesRaw = freshRaw
+                if (freshRaw != prevRaw) {
+                    savedScrollY[routeKey] = scroll.scrollY
+                    applyPreferencesTheme()
+                    renderContent()
+                }
+            }
         } else {
             shell.removeAllViews()
             body.removeAllViews()
             overlay.setBackgroundColor(background)
             shell.addView(text(label("正在加载…")))
             call("state.settingsGet") { state ->
-                preferences = JSONObject(state.getString("raw"))
+                val freshRaw = state.getString("raw")
+                preferences = JSONObject(freshRaw)
+                lastPreferencesRaw = freshRaw
                 preferencesStale = false
                 applyPreferencesTheme()
                 renderContent()
@@ -1438,7 +1482,19 @@ internal class NativePagesController(
                     refresh()
                 },
                 makeGridCard = { book, read, details -> bookGridCard(book, read, details) },
-                resetScroll = { scroll.scrollTo(0, 0) },
+                resetScroll = {
+                    savedScrollY.remove(routeStateKey(page, params))
+                    scroll.scrollTo(0, 0)
+                },
+                resolveCoverPath = { id ->
+                    val rootPref =
+                        activity
+                            .getSharedPreferences("pagewise-native-state-location", Activity.MODE_PRIVATE)
+                            .getString("root", null)
+                            .orEmpty()
+                    val libraryDir = if (rootPref.isEmpty()) activity.dataDir else java.io.File(rootPref)
+                    java.io.File(libraryDir, "covers/$id.jpg").path
+                },
             )
         libraryPanel = panel
         libraryNoticeHost?.addView(panel.notice)
@@ -1900,8 +1956,8 @@ internal class NativePagesController(
                         var sample = 1
                         while (bounds.outWidth /
                             sample >
-                            256 ||
-                            bounds.outHeight / sample > 256
+                            420 ||
+                            bounds.outHeight / sample > 420
                         ) {
                             sample *= 2
                         }
@@ -3958,7 +4014,7 @@ internal class NativePagesController(
                 val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
                 val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
                 "v${info.versionName} ($code)"
-            }.getOrDefault("v2.7.0")
+            }.getOrDefault("v2.8.0")
         about.addView(
             text("Pagewise · Android · $pkgVersion", 16f, true).apply {
                 fontFeatureSettings = "tnum"

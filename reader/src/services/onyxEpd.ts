@@ -83,9 +83,9 @@ class OnyxEpdService {
     const bridge = this.bridge(host)
     if (bridge?.getEpdStatus && bridge.notifyEpdPageTurn) {
       this.syncFromJson(bridge.notifyEpdPageTurn(), true)
-      return this.getStatus()
+      return { ...this.state }
     }
-    if (this.state.fastMode) return this.getStatus()
+    if (this.state.fastMode) return { ...this.state }
     this.state.pageTurnCount += 1
     if (this.state.gcIntervalPages > 0 && this.state.pageTurnCount >= this.state.gcIntervalPages) {
       this.state.pageTurnCount = 0
@@ -99,7 +99,7 @@ class OnyxEpdService {
     } catch {
       // Keep local state
     }
-    return this.getStatus()
+    return { ...this.state }
   }
 
   enterFastMode(scene = 'scroll', mode: 'du' | 'a2' = 'du', host?: EpdBridgeHost): OnyxEpdStatus {
@@ -119,7 +119,7 @@ class OnyxEpdService {
         // Ignore bridge error
       }
     }
-    return this.getStatus()
+    return { ...this.state }
   }
 
   scheduleExitFastMode(delayMs = 180, host?: EpdBridgeHost): void {
@@ -156,7 +156,7 @@ class OnyxEpdService {
         // Ignore bridge error
       }
     }
-    return this.getStatus()
+    return { ...this.state }
   }
 
   repaint(mode: OnyxEpdMode = 'gc', host?: EpdBridgeHost): OnyxEpdStatus {
@@ -170,10 +170,10 @@ class OnyxEpdService {
     } catch {
       // Ignore bridge error
     }
-    return this.getStatus()
+    return { ...this.state }
   }
 
-  repaintAfterOverlayClose(mode: 'regal' | 'gc' = 'regal', delayMs = 32, host?: EpdBridgeHost): void {
+  repaintAfterOverlayClose(mode: 'regal' | 'gc' | 'gu' = 'regal', delayMs = 32, host?: EpdBridgeHost): void {
     if (this.overlayRepaintTimer !== null) {
       clearTimeout(this.overlayRepaintTimer)
     }

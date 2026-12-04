@@ -62,6 +62,8 @@ class OnyxSdkBridge(
 
     @Volatile
     private var lastEpdApplied: Boolean = false
+    @Volatile
+    private var lastRegalRepaintAtMs: Long = 0L
     private val epdProbeReady: Boolean
     private val regalSupported: Boolean
     private val maxTouchPressure: Float
@@ -150,7 +152,9 @@ class OnyxSdkBridge(
 
     fun attachWebView(webView: WebView) {
         if (isBooxHardware()) {
-            runCatching { EpdController.setWebViewContrastOptimize(webView, true) }
+            // SDMDevice.setWebViewContrastOptimize toggles hidden WebView.setCssInjectEnabled;
+            // keep it disabled so BOOX ROM CSS injection does not invert/black-out selections under lr-eink & oec_service.
+            runCatching { EpdController.setWebViewContrastOptimize(webView, false) }
         }
         applyViewDefaultUpdateMode(webView, windowState.epdState.defaultMode)
     }
@@ -171,6 +175,19 @@ class OnyxSdkBridge(
         val targetMode = windowState.epdState.recordPageTurn()
         if (targetMode == OnyxWaveformMode.GC) {
             repaintScreen(webView, OnyxWaveformMode.GC)
+        }
+        return buildEpdStatusJson()
+    }
+
+    fun notifyPageTurnAsync(
+        webView: WebView?,
+        dispatchUi: (() -> Unit) -> Unit,
+    ): String {
+        val targetMode = windowState.epdState.recordPageTurn()
+        if (targetMode == OnyxWaveformMode.GC) {
+            dispatchUi {
+                if (windowState.resumed) repaintScreen(webView, OnyxWaveformMode.GC)
+            }
         }
         return buildEpdStatusJson()
     }
@@ -226,48 +243,88 @@ class OnyxSdkBridge(
             val fastMode = OnyxWaveformMode.fromWire(modeWire ?: "du")
             val changed = windowState.epdState.enterFastMode(scene.ifBlank { "scroll" }, fastMode)
             if (changed && isBooxHardware()) {
-                val enumVal = resolveUpdateModeEnum(fastMode) ?: UpdateMode.DU
-                val appApplied =
-                    runCatching {
-                        EpdController.applyAppScopeUpdate(context.packageName, true, true, enumVal, Int.MAX_VALUE)
-                    }.getOrDefault(false)
-                val sysApplied =
-                    if (!appApplied) {
-                        runCatching {
-                            EpdController.applySystemFastMode(true)
-                            true
-                        }.getOrDefault(false)
-                    } else {
-                        false
-                    }
-                val viewApplied = webView?.let { applyViewDefaultUpdateMode(it, fastMode) } ?: false
-                lastEpdApplied = appApplied || sysApplied || viewApplied
+                applyFastModeHardware(webView, true, fastMode)
             }
         } else {
             val wasFast = windowState.epdState.exitFastMode()
             if (wasFast && isBooxHardware()) {
-                val cleared = runCatching { EpdController.clearAppScopeUpdate(true) }.getOrDefault(false)
-                val sysCleared =
-                    if (!cleared) {
-                        runCatching {
-                            EpdController.applySystemFastMode(false)
-                            true
-                        }.getOrDefault(false)
-                    } else {
-                        false
-                    }
-                val viewApplied =
-                    if (webView != null) {
-                        val v = applyViewDefaultUpdateMode(webView, windowState.epdState.defaultMode)
-                        repaintScreen(webView, OnyxWaveformMode.REGAL)
-                        v || lastEpdApplied
-                    } else {
-                        false
-                    }
-                lastEpdApplied = cleared || sysCleared || viewApplied
+                applyFastModeHardware(webView, false, windowState.epdState.defaultMode)
             }
         }
         return buildEpdStatusJson()
+    }
+
+    fun setFastModeAsync(
+        webView: WebView?,
+        enabled: Boolean,
+        scene: String,
+        modeWire: String?,
+        dispatchUi: (() -> Unit) -> Unit,
+    ): String {
+        pendingFastExit?.let { epdHandler.removeCallbacks(it) }
+        pendingFastExit = null
+        if (enabled) {
+            val fastMode = OnyxWaveformMode.fromWire(modeWire ?: "du")
+            val changed = windowState.epdState.enterFastMode(scene.ifBlank { "scroll" }, fastMode)
+            if (changed && isBooxHardware()) {
+                dispatchUi {
+                    if (windowState.resumed) applyFastModeHardware(webView, true, fastMode)
+                }
+            }
+        } else {
+            val wasFast = windowState.epdState.exitFastMode()
+            if (wasFast && isBooxHardware()) {
+                dispatchUi {
+                    if (windowState.resumed) applyFastModeHardware(webView, false, windowState.epdState.defaultMode)
+                }
+            }
+        }
+        return buildEpdStatusJson()
+    }
+
+    private fun applyFastModeHardware(
+        webView: WebView?,
+        enabled: Boolean,
+        mode: OnyxWaveformMode,
+    ) {
+        if (enabled) {
+            val enumVal = resolveUpdateModeEnum(mode) ?: UpdateMode.DU
+            val appApplied =
+                runCatching {
+                    EpdController.applyAppScopeUpdate(context.packageName, true, false, enumVal, Int.MAX_VALUE)
+                }.getOrDefault(false)
+            val sysApplied =
+                if (!appApplied) {
+                    runCatching {
+                        EpdController.applySystemFastMode(true)
+                        true
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
+            val viewApplied = webView?.let { applyViewDefaultUpdateMode(it, mode) } ?: false
+            lastEpdApplied = appApplied || sysApplied || viewApplied
+        } else {
+            val cleared = runCatching { EpdController.clearAppScopeUpdate(false) }.getOrDefault(false)
+            val sysCleared =
+                if (!cleared) {
+                    runCatching {
+                        EpdController.applySystemFastMode(false)
+                        true
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
+            val viewApplied =
+                if (webView != null) {
+                    val v = applyViewDefaultUpdateMode(webView, windowState.epdState.defaultMode)
+                    repaintScreen(webView, OnyxWaveformMode.REGAL)
+                    v || lastEpdApplied
+                } else {
+                    false
+                }
+            lastEpdApplied = cleared || sysCleared || viewApplied
+        }
     }
 
     fun repaintScreen(
@@ -282,10 +339,30 @@ class OnyxSdkBridge(
         return buildEpdStatusJson()
     }
 
+    fun repaintScreenAsync(
+        webView: WebView?,
+        modeWire: String?,
+        dispatchUi: (() -> Unit) -> Unit,
+    ): String {
+        val mode = OnyxWaveformMode.fromWire(modeWire)
+        if (mode == OnyxWaveformMode.GC) {
+            windowState.epdState.resetPageTurnCounter()
+        }
+        dispatchUi {
+            if (windowState.resumed) repaintScreen(webView, mode)
+        }
+        return buildEpdStatusJson()
+    }
+
     private fun repaintScreen(
         webView: WebView?,
         mode: OnyxWaveformMode,
     ) {
+        if (mode == OnyxWaveformMode.REGAL) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastRegalRepaintAtMs in 0..50) return
+            lastRegalRepaintAtMs = now
+        }
         val targetView: View? =
             managementOverlayView?.takeIf { it.isAttachedToWindow && it.visibility == View.VISIBLE } ?: webView
         val enumVal = resolveUpdateModeEnum(mode)
@@ -307,7 +384,7 @@ class OnyxSdkBridge(
             }
         }
         lastEpdApplied = applied
-        targetView?.postInvalidate()
+        if (!applied) targetView?.postInvalidate()
     }
 
     private fun applyViewDefaultUpdateMode(
@@ -557,7 +634,7 @@ class OnyxSdkBridge(
         cancelPendingEpdWork()
         val exitedFast = windowState.epdState.onLifecyclePause()
         if (exitedFast && isBooxHardware()) {
-            val cleared = runCatching { EpdController.clearAppScopeUpdate(true) }.getOrDefault(false)
+            val cleared = runCatching { EpdController.clearAppScopeUpdate(false) }.getOrDefault(false)
             if (!cleared) {
                 runCatching { EpdController.applySystemFastMode(false) }
             }
@@ -612,6 +689,9 @@ class OnyxSdkBridge(
 
     private fun setNativeRawDrawingEnabled(enabled: Boolean) {
         val helper = touchHelperInstance ?: return
+        if (!enabled) {
+            runCatching { helper.setRawDrawingRenderEnabled(false) }
+        }
         runCatching { helper.setRawDrawingEnabled(enabled) }
     }
 

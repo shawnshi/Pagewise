@@ -2,7 +2,29 @@ import { defineStore } from 'pinia'
 import type { BookMeta, BookMetadataFields, BookMetadataSnapshot, ReadingStatus } from '../storage'
 import { getStorage } from '../storage'
 import { recordReading } from '../services/readingLog.ts'
-import { deleteBookInkStrokes } from '../services/onyxScribble.ts'
+
+const BATCH_MUTATION_CONCURRENCY = 4
+
+async function runAllSettledLimited<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  const results = new Array<PromiseSettledResult<R>>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (next < items.length) {
+      const idx = next++
+      try {
+        results[idx] = { status: 'fulfilled', value: await fn(items[idx]!) }
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason }
+      }
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
 
 export const useLibrary = defineStore('library', {
   state: () => ({
@@ -23,7 +45,7 @@ export const useLibrary = defineStore('library', {
         throw new Error('Source-linked books cannot be removed. Manage the monitored folder instead.')
       }
       await storage.deleteBook(id)
-      void deleteBookInkStrokes(id)
+      void import('../services/onyxScribble.ts').then(m => m.deleteBookInkStrokes(id)).catch(() => {})
       this.books = this.books.filter(b => b.id !== id)
     },
     async saveProgress(id: string, location: string, progress: number) {
@@ -81,8 +103,10 @@ export const useLibrary = defineStore('library', {
     async batchSetReadingStatus(ids: string[], readingStatus: ReadingStatus) {
       const storage = await getStorage()
       const targetIds = [...new Set(ids)]
-      const results = await Promise.allSettled(
-        targetIds.map(id => storage.updateBook(id, { readingStatus }))
+      const results = await runAllSettledLimited(
+        targetIds,
+        BATCH_MUTATION_CONCURRENCY,
+        id => storage.updateBook(id, { readingStatus }),
       )
       let succeeded = 0
       const failedIds: string[] = []
@@ -101,8 +125,10 @@ export const useLibrary = defineStore('library', {
     /** 批量永久删除书籍, 返回真实结果, 不伪造回收站 */
     async batchRemoveBooks(ids: string[]) {
       const targetIds = [...new Set(ids)]
-      const results = await Promise.allSettled(
-        targetIds.map(id => this.removeBook(id))
+      const results = await runAllSettledLimited(
+        targetIds,
+        BATCH_MUTATION_CONCURRENCY,
+        id => this.removeBook(id),
       )
       const succeededIds = new Set<string>()
       const failedIds: string[] = []

@@ -15,10 +15,22 @@ internal class NativeManagementDispatcher(
     context: Context,
     private val webAction: (String, JSONObject, NativePageReply) -> Unit,
     private val stateChanged: () -> Unit,
+    private val libraryMutated: () -> Unit = {},
 ) : Closeable {
     private val context = context.applicationContext
     private val closed = AtomicBoolean(false)
     private val executor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(32))
+    private var cachedRoot: String? = null
+    private var cachedRepo: NativeLibraryRepository? = null
+    private var cachedState: NativeStateStore? = null
+
+    private fun resetCaches() {
+        cachedRepo?.let { runCatching { it.close() } }
+        cachedRepo = null
+        cachedState?.let { runCatching { it.close() } }
+        cachedState = null
+        cachedRoot = null
+    }
 
     fun request(
         action: String,
@@ -48,16 +60,33 @@ internal class NativeManagementDispatcher(
         try {
             executor.execute {
                 try {
+                    val located =
+                        context
+                            .getSharedPreferences("pagewise-native-state-location", Context.MODE_PRIVATE)
+                            .getString("root", null)
+                    if (located != cachedRoot) resetCaches()
                     val result =
                         when {
                             action.startsWith(
                                 "library.",
                             ) -> {
-                                NativeLibraryRepository(context).use { it.command(action.removePrefix("library."), payload) }
+                                val repo =
+                                    cachedRepo
+                                        ?: NativeLibraryRepository(context).also {
+                                            cachedRepo = it
+                                            cachedRoot = located
+                                        }
+                                repo.command(action.removePrefix("library."), payload)
                             }
 
                             action == "state.settingsGet" -> {
-                                NativeStateStore(context).use { it.command("settingsGet", JSONObject()) }
+                                val store =
+                                    cachedState
+                                        ?: NativeStateStore(context).also {
+                                            cachedState = it
+                                            cachedRoot = located
+                                        }
+                                store.command("settingsGet", JSONObject())
                             }
 
                             action == "manual.get" -> {
@@ -68,8 +97,10 @@ internal class NativeManagementDispatcher(
                                 throw NativeStateFailure("unsupported_action")
                             }
                         }
+                    if (action in LIBRARY_MUTATIONS) libraryMutated()
                     reply(result, null)
                 } catch (error: Exception) {
+                    resetCaches()
                     reply(
                         null,
                         when (error) {
@@ -122,7 +153,10 @@ internal class NativeManagementDispatcher(
     }
 
     override fun close() {
-        if (closed.compareAndSet(false, true)) executor.shutdown()
+        if (closed.compareAndSet(false, true)) {
+            runCatching { executor.execute { resetCaches() } }
+            executor.shutdown()
+        }
         // No shutdownNow/false cancellation of an SQLite commit or existing import/background service.
     }
 
@@ -178,5 +212,6 @@ internal class NativeManagementDispatcher(
         private val MANUAL_FILES = setOf("README.md", "01-读书方法.md", "02-阅读模式.md", "03-声音.md", "04-使用说明.md", "05-伴读.md")
         private val SETTINGS_MUTATIONS =
             setOf("settingsPatch", "selectAiProvider", "settingsResetReader", "settingsCalibrationCommit", "settingsCalibrationClear")
+        private val LIBRARY_MUTATIONS = setOf("library.bookPatch", "library.bookRemove")
     }
 }

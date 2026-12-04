@@ -4,24 +4,41 @@
 
 # 知页阅读器 · Pagewise
 
-面向文石（Onyx BOOX）Android 墨水屏设备的本地阅读应用。当前版本为 **2.7.0**，Android 版本码为 **2007000**。
+面向文石（Onyx BOOX）Android 墨水屏设备的本地阅读应用。当前版本为 **2.8.1**，Android 版本码为 **2008001**。
 
 项目专为 BOOX Android 设备设计与调优。浏览器仅用于前端组件开发与单元测试，不提供桌面、iOS 或 PWA 发行版。
 
 ## 当前状态
 
-2.7.0 已在 **Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 上完成构建、覆盖安装与设备端版本核验：
+2.8.1 已在 **Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 上完成构建、覆盖安装与设备端运行核验：
 
 | 变体 | 桌面显示名称 | 包名 | 下载 |
 |---|---|---|---|
-| Release | 知页 | `io.pagewise.reader` | [Pagewise-2.7.0-release.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.7.0/Pagewise-2.7.0-release.apk) |
-| Debug | 知页 2.7.0 测试版 | `io.pagewise.reader.debug` | [Pagewise-2.7.0-debug.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.7.0/Pagewise-2.7.0-debug.apk) |
+| Release | 知页 | `io.pagewise.reader` | [Pagewise-2.8.1-release.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.1/Pagewise-2.8.1-release.apk) |
+| Debug | 知页 2.8.1 测试版 | `io.pagewise.reader.debug` | [Pagewise-2.8.1-debug.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.1/Pagewise-2.8.1-debug.apk) |
 
 ### 校验信息 (SHA-256)
-- **Release APK (`Pagewise-2.7.0-release.apk`)**:
-  `5dc1841456e2af72e6e24249dac040d4fb3e6ac93259f589f0d3f5d5ee6cb857`
-- **Debug APK (`Pagewise-2.7.0-debug.apk`)**:
-  `e066b4538a7ec628cf30c2c393baf794427297a33aba7a9033fcc69245ab6216`
+- **Release APK (`Pagewise-2.8.1-release.apk`)**:
+  `f41ecdce24448c9775aadeacba5885d0a28f67f185a8aa6f1abb37f4b48e4fcb`
+- **Debug APK (`Pagewise-2.8.1-debug.apk`)**:
+  `c5d25e65ac01afbe9293c310556895e94266670769f5f7bdafa91bf4c35fa41f`
+
+### 2.8.1 核心演进：全栈性能优化、BOOX 零闪烁阅读与 AI Markdown 笔记流
+
+本版聚焦性能瓶颈突破、BOOX Carta 1200 交互重构与原生壳零闪动体验：
+
+1. **SQLite WAL 引擎与书库查询加速**：
+   - `CanonicalDatabase` 启用 `WAL`、`mmap_size=64MB`、`temp_store=MEMORY`、`cache_size` 等 PRAGMA，`NativeStatePlugin` 与 `NativeManagementDispatcher` 实现执行器级连接与 Repository 复用；
+   - `libraryQuery` 引入 20k 上限反序列化规范化缓存，合并单遍分页与分面计数，增量扫描跳过未变化托管文件事务，首屏入口包从 `447.26 kB` 降至 `373.63 kB`（`modulepreload` 由 29 降至 14），Rust `fonts.rs`/`lib.rs` 阻塞 I/O 异步化。
+2. **零闪烁翻页、高对比划线与手写引擎重构**：
+   - EPUB 翻页保留旧节直至新节就绪并屏蔽 E-Ink 触摸拖拽，PDF 翻页离屏预绘、滚动节流并支持扫描白边自动裁切（`detectWhiteMarginBox`）与双栏学术论文 Z 字分块阅读；
+   - `OnyxInkLayer` 实现 SVG Path 缓存、AABB 空间剪枝擦除（60 帧橡皮擦压测加速 **615x**）、Redo 重做栈与 `[细|中|粗]` 笔触预设；`MainActivity`/`OnyxSdkBridge` 异步化 EPD 调度并对 50ms 内重复 Regal 刷新去重。
+3. **原生管理壳常驻体验与控台增强**：
+   - `NativePagesController` 按路由保存/恢复滚动位置，从阅读器返回时保留旧偏好立即渲染并后台静默校验设置（消除“正在加载…”白屏闪动），封面解码上限提至 `420px` 且线程池采用 `DiscardOldestPolicy`；
+   - 藏书页新增页码点击直跳、`+ 导入` 直达与「书单」快捷筛选（联动 `activeBooklistId`）；日常设置弹窗仅在异常恢复需求时显示「核对恢复」。
+4. **EPUB/PDF E-Ink 快捷控制条与 AI Markdown 笔记闭环**：
+   - 双阅读器统一 E-Ink 顶栏快捷控制条（全刷、前光预设与冷暖步进、字号/切白边/双栏、手写、伴读）与防抖 2 行划词浮条；
+   - 新增 `aiMarkdown.ts` 零 DOM 白名单 HTML 消毒 Markdown 渲染器，AI 回复支持格式化排版、PDF 摘录折叠与「同步到当前第 M 页」+ 3 枚快捷提问胶囊，以及一键「存入本书笔记」。
 
 ### 2.7.0 核心演进：BOOX 原生 SDK 集成、手写持久化与藏书两行控台优化
 
@@ -172,7 +189,7 @@ Pagewise/
 - Node.js (>= 20)、npm
 - Rust (>= 1.87) 及 Android 交叉编译目标：`rustup target add aarch64-linux-android`
 - OpenJDK 21 (推荐 Microsoft Build of OpenJDK 21)
-- Android SDK (API 36, Build-Tools 36.0.0) 及 Android NDK (`30.0.16248370`)
+- Android SDK (API 36, Build-Tools 36.0.0) 及 Android NDK (`28.2.13676358` / `30.0.16248370`)
 - LLVM-MinGW 工具链 (Windows 平台下用于 proc-macro 与本地工具链接)
 
 ### 构建命令
@@ -200,8 +217,8 @@ npm run android:build:release
 ### 侧载部署至 BOOX 设备
 
 ```bash
-adb install -r <app-universal-release.apk>
-adb install -r <app-universal-debug.apk>
+adb install -r <app-arm64-release.apk>
+adb install -r <app-arm64-debug.apk>
 
 # 若受 BOOX 系统冻结策略影响，可显式启用：
 adb shell pm enable io.pagewise.reader

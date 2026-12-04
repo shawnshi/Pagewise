@@ -370,9 +370,7 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun notifyEpdPageTurn(): String {
             val bridge = onyxBridge ?: return "{}"
-            return callOnUiThread({ bridge.epdStatus() }) {
-                bridge.notifyPageTurn(nativeBackView)
-            }
+            return bridge.notifyPageTurnAsync(nativeBackView) { block -> runOnUiThread(block) }
         }
 
         @JavascriptInterface
@@ -382,17 +380,13 @@ class MainActivity : TauriActivity() {
             mode: String,
         ): String {
             val bridge = onyxBridge ?: return "{}"
-            return callOnUiThread({ bridge.epdStatus() }) {
-                bridge.setFastMode(nativeBackView, enabled, scene, mode)
-            }
+            return bridge.setFastModeAsync(nativeBackView, enabled, scene, mode) { block -> runOnUiThread(block) }
         }
 
         @JavascriptInterface
         fun repaintEpd(mode: String): String {
             val bridge = onyxBridge ?: return "{}"
-            return callOnUiThread({ bridge.epdStatus() }) {
-                bridge.repaintScreen(nativeBackView, mode)
-            }
+            return bridge.repaintScreenAsync(nativeBackView, mode) { block -> runOnUiThread(block) }
         }
 
         @JavascriptInterface

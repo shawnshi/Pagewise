@@ -120,9 +120,11 @@ internal class NativeSqlDatabase(
             }
         return database.rawQueryWithFactory(factory, sql, emptyArray(), "").use { cursor ->
             val result = JSONArray()
+            val columnCount = cursor.columnCount
+            val columnNames = cursor.columnNames
             while (cursor.moveToNext()) {
                 val row = JSONObject()
-                for (column in 0 until cursor.columnCount) {
+                for (column in 0 until columnCount) {
                     val value: Any =
                         when (cursor.getType(column)) {
                             Cursor.FIELD_TYPE_NULL -> {
@@ -151,7 +153,7 @@ internal class NativeSqlDatabase(
                                 cursor.getString(column)
                             }
                         }
-                    row.put(cursor.getColumnName(column), value)
+                    row.put(columnNames[column], value)
                 }
                 result.put(row)
             }
@@ -167,9 +169,10 @@ internal class NativeSqlDatabase(
             bind(statement, values)
             statement.execute()
         }
-        val change = query("SELECT changes() AS affected, last_insert_rowid() AS inserted", JSONArray()).getJSONObject(0)
         val ddl = Regex("(?is)^\\s*(CREATE|ALTER)\\b").containsMatchIn(sql)
-        return JSONObject().put("rowsAffected", if (ddl) 0 else change.getLong("affected")).put("lastInsertId", change.getLong("inserted"))
+        if (ddl) return JSONObject().put("rowsAffected", 0).put("lastInsertId", 0)
+        val change = query("SELECT changes() AS affected, last_insert_rowid() AS inserted", JSONArray()).getJSONObject(0)
+        return JSONObject().put("rowsAffected", change.getLong("affected")).put("lastInsertId", change.getLong("inserted"))
     }
 
     private fun <T> transaction(work: () -> T): T {

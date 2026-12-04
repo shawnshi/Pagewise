@@ -320,6 +320,7 @@ class View {
     #iframe = document.createElement('iframe')
     #contentRange = document.createRange()
     #overlayer
+    #overlayerLayout = null
     #cancelLoad
     #destroyed = false
     #vertical = false
@@ -501,13 +502,14 @@ class View {
             this.#iframe.style[otherSide] = '100%'
             this.#element.style[otherSide] = '100%'
             documentElement.style[side] = `${this.#size}px`
-            if (this.#overlayer) {
-                this.#overlayer.element.style.margin = '0'
-                this.#overlayer.element.style.left = this.#vertical ? '0' : `${this.#size}px`
-                this.#overlayer.element.style.top = this.#vertical ? `${this.#size}px` : '0'
-                this.#overlayer.element.style[side] = `${expandedSize}px`
-                this.#overlayer.redraw()
+            this.#overlayerLayout = {
+                margin: '0',
+                left: this.#vertical ? '0' : `${this.#size}px`,
+                top: this.#vertical ? `${this.#size}px` : '0',
+                side,
+                size: `${expandedSize}px`,
             }
+            this.#applyOverlayerLayout()
         } else {
             const side = this.#vertical ? 'width' : 'height'
             const otherSide = this.#vertical ? 'height' : 'width'
@@ -520,19 +522,30 @@ class View {
             this.#element.style[side] = `${expandedSize}px`
             this.#iframe.style[otherSide] = '100%'
             this.#element.style[otherSide] = '100%'
-            if (this.#overlayer) {
-                this.#overlayer.element.style.margin = padding
-                this.#overlayer.element.style.left = '0'
-                this.#overlayer.element.style.top = '0'
-                this.#overlayer.element.style[side] = `${expandedSize}px`
-                this.#overlayer.redraw()
+            this.#overlayerLayout = {
+                margin: padding,
+                left: '0',
+                top: '0',
+                side,
+                size: `${expandedSize}px`,
             }
+            this.#applyOverlayerLayout()
         }
         this.onExpand()
+    }
+    #applyOverlayerLayout() {
+        if (!this.#overlayer || !this.#overlayerLayout) return
+        const { margin, left, top, side, size } = this.#overlayerLayout
+        this.#overlayer.element.style.margin = margin
+        this.#overlayer.element.style.left = left
+        this.#overlayer.element.style.top = top
+        this.#overlayer.element.style[side] = size
+        this.#overlayer.redraw()
     }
     set overlayer(overlayer) {
         this.#overlayer = overlayer
         this.#element.append(overlayer.element)
+        this.#applyOverlayerLayout()
     }
     get overlayer() {
         return this.#overlayer
@@ -561,6 +574,8 @@ export class Paginator extends HTMLElement {
     #header
     #footer
     #view
+    #stagedView = null
+    #bgKey = ''
     #vertical = false
     #rtl = false
     #margin = 0
@@ -660,6 +675,7 @@ export class Paginator extends HTMLElement {
             grid-row: 1 / -1;
         }
         #container {
+            position: relative;
             grid-column: 2 / 5;
             grid-row: 2;
             overflow: hidden;
@@ -836,6 +852,8 @@ export class Paginator extends HTMLElement {
     open(book) {
         this.#navigationEpoch++
         this.#locked = false
+        this.#bgKey = ''
+        this.#cleanupStagedView()
         this.bookDir = book.dir
         this.#book = book
         this.sections = book.sections
@@ -859,7 +877,34 @@ export class Paginator extends HTMLElement {
                     `break-${x}: ${y ?? ''}column`))
         })
     }
+    #cleanupStagedView() {
+        const staged = this.#stagedView
+        if (!staged) return
+        this.#stagedView = null
+        staged.destroy()
+        staged.element.remove()
+    }
+    #commitView(newView, index) {
+        const prev = this.#view
+        if (prev && prev !== newView) {
+            prev.destroy()
+            prev.element.remove()
+        }
+        if (this.#stagedView === newView) this.#stagedView = null
+        Object.assign(newView.element.style, {
+            position: 'relative',
+            top: '',
+            left: '',
+            width: '100%',
+            height: '100%',
+            visibility: '',
+            pointerEvents: '',
+        })
+        this.#view = newView
+        this.#index = index
+    }
     #createView() {
+        this.#cleanupStagedView()
         if (this.#view) {
             this.#view.destroy()
             this.#container.removeChild(this.#view.element)
@@ -886,6 +931,9 @@ export class Paginator extends HTMLElement {
         if (/cover.*fixed|fixed.*cover/.test(background)) {
             background = background.replace('cover', 'auto 100%').replace('fixed', '')
         }
+        const key = `${columnCount}:${background ?? ''}`
+        if (key === this.#bgKey) return
+        this.#bgKey = key
         this.#background.innerHTML = ''
         this.#background.style.display = 'grid'
         this.#background.style.gridTemplateColumns = `repeat(${columnCount}, 1fr)`
@@ -1085,33 +1133,44 @@ export class Paginator extends HTMLElement {
         this.#touchState = {
             x: touch?.screenX, y: touch?.screenY,
             t: e.timeStamp,
-            vx: 0, xy: 0,
+            vx: 0, vy: 0,
+            startX: touch?.screenX, startY: touch?.screenY,
         }
     }
     #onTouchMove(e) {
         const state = this.#touchState
-        if (state.pinched) return
+        if (!state || state.pinched) return
         state.pinched = globalThis.visualViewport.scale > 1
         if (this.scrolled || state.pinched) return
         if (e.touches.length > 1) {
             if (this.#touchScrolled) e.preventDefault()
             return
         }
+        // E-Ink omits `animated`; avoid per-pixel scrollLeft drag during swipes or tap jitter.
+        if (!this.hasAttribute('animated')) return
         const doc = this.#view?.document
         const selection = doc?.getSelection()
         if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
             return
         }
-        e.preventDefault()
         const touch = e.changedTouches[0]
         const x = touch.screenX, y = touch.screenY
+        if (!this.#touchScrolled) {
+            const totalDx = x - (state.startX ?? x)
+            const totalDy = y - (state.startY ?? y)
+            if (Math.hypot(totalDx, totalDy) < 12) return
+            state.x = x
+            state.y = y
+            state.t = e.timeStamp
+        }
+        e.preventDefault()
         const dx = state.x - x, dy = state.y - y
         const dt = e.timeStamp - state.t
         state.x = x
         state.y = y
         state.t = e.timeStamp
-        state.vx = dx / dt
-        state.vy = dy / dt
+        state.vx = dt > 0 ? dx / dt : 0
+        state.vy = dt > 0 ? dy / dt : 0
         this.#touchScrolled = true
         if (Math.abs(dx) >= Math.abs(dy)) {
             this.scrollBy(dx, 0)
@@ -1120,8 +1179,9 @@ export class Paginator extends HTMLElement {
         }
     }
     #onTouchEnd() {
+        const wasScrolled = this.#touchScrolled
         this.#touchScrolled = false
-        if (this.scrolled) return
+        if (this.scrolled || !wasScrolled) return
 
         // XXX: Firefox seems to report scale as 1... sometimes...?
         // at this point I'm basically throwing `requestAnimationFrame` at
@@ -1319,12 +1379,35 @@ export class Paginator extends HTMLElement {
         const epoch = this.#navigationEpoch
         const { index, src, anchor, onLoad, select, focus } = await promise
         if (epoch !== this.#navigationEpoch) return
-        this.#index = index
-        const hasFocus = this.#view?.document?.hasFocus()
+        if (index == null && !src) return
+        let hasFocus = this.#view?.document?.hasFocus()
+        let readyForExpandScroll = true
         if (src) {
-            const view = this.#createView()
+            readyForExpandScroll = false
+            this.#cleanupStagedView()
+            const view = new View({
+                container: this,
+                onExpand: () => {
+                    if (readyForExpandScroll && this.#view === view) {
+                        this.#scrollToAnchor(this.#anchor)
+                    }
+                },
+            })
+            Object.assign(view.element.style, {
+                position: 'absolute',
+                top: '0',
+                left: '0',
+                width: '100%',
+                height: '100%',
+                visibility: 'hidden',
+                pointerEvents: 'none',
+            })
+            this.#stagedView = view
+            this.#container.append(view.element)
             const afterLoad = doc => {
-                if (epoch !== this.#navigationEpoch) return
+                if (epoch !== this.#navigationEpoch || this.#stagedView !== view) return
+                hasFocus = this.#view?.document?.hasFocus() ?? hasFocus
+                this.#commitView(view, index)
                 if (doc.head) {
                     const $styleBefore = doc.createElement('style')
                     doc.head.prepend($styleBefore)
@@ -1335,17 +1418,26 @@ export class Paginator extends HTMLElement {
                 onLoad?.({ doc, index })
             }
             const beforeRender = (...args) => {
-                if (epoch === this.#navigationEpoch) return this.#beforeRender(...args)
+                if (epoch === this.#navigationEpoch && this.#view === view) return this.#beforeRender(...args)
             }
-            await view.load(src, afterLoad, beforeRender)
-            if (epoch !== this.#navigationEpoch) return
+            try {
+                await view.load(src, afterLoad, beforeRender)
+            } catch (e) {
+                if (this.#stagedView === view) this.#cleanupStagedView()
+                throw e
+            }
+            if (epoch !== this.#navigationEpoch || this.#view !== view) {
+                if (this.#stagedView === view) this.#cleanupStagedView()
+                return
+            }
             this.dispatchEvent(new CustomEvent('create-overlayer', {
                 detail: {
                     doc: view.document, index,
                     attach: overlayer => view.overlayer = overlayer,
                 },
             }))
-            this.#view = view
+        } else {
+            this.#index = index
         }
         const target = (typeof anchor === 'function' ? anchor(this.#view.document) : anchor) ?? 0
         // LightRead: goTo({ focus: { at } }) puts a Range / element target `at` px below the top
@@ -1354,6 +1446,7 @@ export class Paginator extends HTMLElement {
             this.#anchorAt = focus.at
             await this.#scrollToAnchor(target, select ? 'selection' : 'navigation')
         } else await this.scrollToAnchor(target, select)
+        readyForExpandScroll = true
         if (hasFocus && epoch === this.#navigationEpoch) this.focusView()
     }
     #canGoToIndex(index) {
@@ -1395,9 +1488,10 @@ export class Paginator extends HTMLElement {
                 Math.max(0, this.start - (distance ?? this.size)), null, true)
             return !this.atStart
         }
-        if (this.atStart) return
+        if (this.atStart) return false
         const page = this.page - 1
-        return this.#scrollToPage(page, 'page', true).then(() => page <= 0)
+        if (page <= 0) return Promise.resolve(true)
+        return this.#scrollToPage(page, 'page', true).then(() => false)
     }
     #scrollNext(distance) {
         if (!this.#view) return true
@@ -1406,10 +1500,11 @@ export class Paginator extends HTMLElement {
                 Math.min(this.viewSize, distance ? this.start + distance : this.end), null, true)
             return !this.atEnd
         }
-        if (this.atEnd) return
+        if (this.atEnd) return false
         const page = this.page + 1
         const pages = this.pages
-        return this.#scrollToPage(page, 'page', true).then(() => page >= pages - 1)
+        if (page >= pages - 1) return Promise.resolve(true)
+        return this.#scrollToPage(page, 'page', true).then(() => false)
     }
     get atStart() {
         if (this.#mode === 'cont') {
@@ -1519,6 +1614,8 @@ export class Paginator extends HTMLElement {
     destroy() {
         this.#navigationEpoch++
         this.#locked = false
+        this.#bgKey = ''
+        this.#cleanupStagedView()
         this.#observer.unobserve(this)
         this.#observer.disconnect() // LightRead: it observes #container, not `this`
         if (this.#mode === 'cont') {
@@ -1573,6 +1670,7 @@ export class Paginator extends HTMLElement {
     }
     // single → continuous: the section on screen becomes the first slot (no reload)
     #enterCont() {
+        this.#cleanupStagedView()
         this.#setMode('cont')
         const view = this.#view
         if (!view?.document?.body) return
@@ -1591,6 +1689,7 @@ export class Paginator extends HTMLElement {
     }
     // continuous → single: keep only the primary section, re-anchored to what is visible
     #exitCont(explicitAnchor) {
+        this.#cleanupStagedView()
         const primary = this.#primary
         let anchor = explicitAnchor
         if (anchor === undefined && primary?.ready && primary.view.document?.body) {

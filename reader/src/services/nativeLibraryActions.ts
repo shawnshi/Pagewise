@@ -3,7 +3,7 @@ import type { BookMeta, LibraryStorage } from '../storage/types.ts'
 import { BOOK_CATEGORIES, createClassification, normalizeTagName } from './bookClassification.ts'
 import { saveBookClassification } from './bookTagActions.ts'
 import { FORMAT_LABELS, isSupportedBookFormat } from './format.ts'
-import { countLibraryCategories, getCachedBookNorm, type LibraryQueryOptions } from './libraryQuery.ts'
+import { getCachedBookNorm, UNCLASSIFIED_CATEGORY, type LibraryQueryOptions } from './libraryQuery.ts'
 import { DEFAULT_LIBRARY_SESSION, loadLibrarySession, queryLibrarySession, saveLibrarySession, VALID_SORTS, type LibrarySessionState } from './librarySession.ts'
 import { READING_STATUSES, resolveReadingStatus } from './readingStatus.ts'
 import { jsonObject, stateError } from './nativeState.ts'
@@ -76,37 +76,73 @@ export function createNativeLibraryActions(injected: Partial<Dependencies> = {})
       const state = { ...(reading ? { ...DEFAULT_LIBRARY_SESSION, sortBy: 'recent' as const } : deps.session()), ...sessionPatch(p.session ?? {}) }
       const storage = await deps.storage(), books = await storage.listBooks()
       const inTab = (book: BookMeta, key: string) => key === 'recent' ? typeof book.lastReadAt === 'number' && book.lastReadAt > 0 : resolveReadingStatus(book).effective === key
-      const base = reading ? books.filter(b => inTab(b, tab)) : books
+      let base = reading ? books.filter(b => inTab(b, tab)) : books
+      if (!reading && state.activeBooklistId && typeof storage.listBooklistBookIds === 'function') {
+        const memberIds = new Set(await storage.listBooklistBookIds(state.activeBooklistId))
+        base = base.filter(b => memberIds.has(b.id))
+      }
       const opt = options(state, reading)
       // Keep the original ReadingView ordering (lastReadAt ?? addedAt); Library keeps its existing pinned/sort/session policy.
       const ordered = reading ? [...base].sort((a, b) => tab === 'recent' ? (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0) : (b.lastReadAt ?? b.addedAt) - (a.lastReadAt ?? a.addedAt)).map(b => b.id) : state.orderedBookIds
       const full = queryLibrarySession(base, { ...opt, page: 1, pageSize: Math.max(1, base.length) }, ordered)
       if (p.restore === true && state.lastViewedBookId) { const index = full.items.findIndex(b => b.id === state.lastViewedBookId); if (index >= 0) state.page = Math.floor(index / state.pageSize) + 1 }
-      const result = queryLibrarySession(base, { ...opt, page: state.page }, ordered)
+      const pageSize = Math.max(1, Math.trunc(state.pageSize))
+      const total = full.items.length
+      const totalPages = Math.ceil(total / pageSize)
+      const page = Math.min(Math.max(1, Math.trunc(state.page)), Math.max(1, totalPages))
+      const start = (page - 1) * pageSize
+      const result = { items: full.items.slice(start, start + pageSize), total, totalPages, page, pageSize }
       const token = deps.token()
       for (const [id, old] of selections) if (old.expires < deps.now() || selections.size >= 4) selections.delete(id)
       selections.set(token, { ids: full.items.map(b => b.id), expires: deps.now() + 5 * 60_000 })
-      const facets: Record<string, Array<{ value: string; label: string; count: number }>> = {}
-      const facet = (name: string, values: (b: BookMeta) => string[], labels?: Record<string, string>) => {
-        const counts = new Map<string, number>()
-        for (const b of books) for (const v of new Set(values(b).filter(Boolean))) counts.set(v, (counts.get(v) ?? 0) + 1)
-        facets[name] = [...counts].sort(([a], [b]) => a.localeCompare(b, 'zh')).map(([value, count]) => ({ value, label: labels?.[value] ?? value, count }))
-      }
       const categoryLabels = Object.fromEntries(BOOK_CATEGORIES.map(c => [c.id, c.label]))
-      facets.categoryFilter = [...countLibraryCategories(books)].map(([value, count]) => ({ value, label: value === '__unclassified__' ? '未分类' : categoryLabels[value] ?? value, count }))
-      facet('tagFilter', b => (b.tags ?? []).filter(t => !Object.values(categoryLabels).includes(t)))
-      facet('formatFilter', b => [b.format], FORMAT_LABELS); facet('languageFilter', b => b.language ? [b.language] : [])
-      facet('audienceFilter', b => b.classification?.facets?.audience ? [b.classification.facets.audience] : [])
-      facet('workCountryFilter', b => b.classification?.facets?.workCountry ? [b.classification.facets.workCountry] : [])
-      facet('workPeriodFilter', b => b.classification?.facets?.workPeriod ? [b.classification.facets.workPeriod] : [])
-      const view = result.items.map(b => ({ id: b.id, title: b.title, author: b.author, publisher: b.publisher ?? '', publicationDate: b.publicationDate ?? '', format: b.format, language: b.language, source: b.source, tags: b.tags,
+      const categoryLabelValues = new Set(Object.values(categoryLabels))
+      const catCounts = new Map<string, number>()
+      const tagCounts = new Map<string, number>()
+      const formatCounts = new Map<string, number>()
+      const langCounts = new Map<string, number>()
+      const audienceCounts = new Map<string, number>()
+      const countryCounts = new Map<string, number>()
+      const periodCounts = new Map<string, number>()
+      const tabCounts: Record<string, number> = { reading: 0, recent: 0, wanted: 0, paused: 0, finished: 0, abandoned: 0 }
+      let readingSeconds = 0
+      const bump = (map: Map<string, number>, val: string) => map.set(val, (map.get(val) ?? 0) + 1)
+      for (const b of books) {
+        const norm = getCachedBookNorm(b)
+        bump(catCounts, norm.normalizedCategory || UNCLASSIFIED_CATEGORY)
+        if (b.tags?.length) {
+          const seen = new Set<string>()
+          for (const t of b.tags) if (t && !categoryLabelValues.has(t) && !seen.has(t)) { seen.add(t); bump(tagCounts, t) }
+        }
+        if (b.format) bump(formatCounts, b.format)
+        if (b.language) bump(langCounts, b.language)
+        const f = b.classification?.facets
+        if (f?.audience) bump(audienceCounts, f.audience)
+        if (f?.workCountry) bump(countryCounts, f.workCountry)
+        if (f?.workPeriod) bump(periodCounts, f.workPeriod)
+        const eff = norm.effectiveStatus
+        if (eff !== 'unmarked' && Object.hasOwn(tabCounts, eff)) tabCounts[eff] = (tabCounts[eff] ?? 0) + 1
+        if (typeof b.lastReadAt === 'number' && b.lastReadAt > 0) tabCounts.recent = (tabCounts.recent ?? 0) + 1
+        readingSeconds += b.readingSeconds ?? 0
+      }
+      const sortFacet = (counts: Map<string, number>, labels?: Record<string, string>) =>
+        [...counts].sort(([a], [b]) => a.localeCompare(b, 'zh')).map(([value, count]) => ({ value, label: labels?.[value] ?? value, count }))
+      const facets: Record<string, Array<{ value: string; label: string; count: number }>> = {
+        categoryFilter: [...catCounts].map(([value, count]) => ({ value, label: value === '__unclassified__' ? '未分类' : categoryLabels[value] ?? value, count })),
+        tagFilter: sortFacet(tagCounts),
+        formatFilter: sortFacet(formatCounts, FORMAT_LABELS),
+        languageFilter: sortFacet(langCounts),
+        audienceFilter: sortFacet(audienceCounts),
+        workCountryFilter: sortFacet(countryCounts),
+        workPeriodFilter: sortFacet(periodCounts),
+      }
+      const view = result.items.map(b => ({ id: b.id, title: b.title, author: b.author, publisher: b.publisher ?? '', publicationDate: b.publicationDate ?? '', format: b.format, fileName: b.fileName, kind: b.kind ?? 'book', language: b.language, source: b.source, sourceRef: b.sourceRef ?? null, tags: b.tags,
         classification: b.classification, progress: b.progress, readingSeconds: b.readingSeconds, readingStatus: b.readingStatus,
         effectiveReadingStatus: resolveReadingStatus(b).effective ?? 'unmarked', fileAvailability: b.fileAvailability ?? 'unknown',
         addedAt: b.addedAt, lastReadAt: b.lastReadAt, pinnedAt: b.pinnedAt, hasCover: b.hasCover, supported: isSupportedBookFormat(b.format),
         classificationComplete: getCachedBookNorm(b).isComplete }))
       const output = { ok: true, ...result, items: view, selectionToken: token, facets, session: { ...state, page: result.page },
-        tabCounts: Object.fromEntries(tabs.map(t => [t, books.filter(b => inTab(b, t)).length])), allCount: books.length,
-        readingSeconds: books.reduce((n, b) => n + (b.readingSeconds ?? 0), 0) }
+        tabCounts, allCount: books.length, readingSeconds }
       if (new TextEncoder().encode(JSON.stringify(output)).length > 1024 * 1024) throw stateError('resource_limit')
       return output
     },

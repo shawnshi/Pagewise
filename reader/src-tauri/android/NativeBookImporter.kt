@@ -274,36 +274,57 @@ internal class NativeBookImporter(
                         staged = stage(metadata.cover, id, jobId)
                     }
                     active(folderId, control)
-                    control.commit {
-                        io.authorized(folderId)
-                        var newCover = false
-                        try {
-                            db.transaction {
-                                if (linked.isEmpty() && metadata != null && db.copied(id) == null) {
-                                    publish(staged, id)
-                                    newCover = staged != null
-                                    db.insert(id, metadata!!, name, format, folder.label, "book", reference, newCover)
-                                    count(result, "imported")
-                                } else if (linked.isNotEmpty()) {
-                                    for (book in linked) db.updateReference(book, reference, name, format, "available")
-                                    if (mustParse ||
-                                        linked.any { it["file_name"] != name || it["source_ref"] != reference.toString() }
-                                    ) {
-                                        count(result, "updated")
+                    val isNoOpLinked =
+                        !mustParse &&
+                            linked.isNotEmpty() &&
+                            linked.all {
+                                it["file_name"] == name &&
+                                    it["format"] == format &&
+                                    it["source_ref"] == reference.toString() &&
+                                    it["file_availability"] == "available"
+                            }
+                    if (isNoOpLinked) {
+                        count(result, "skipped")
+                        count(result, "done")
+                        if (result.getInt("done") % 25 == 0) {
+                            control.commit {
+                                io.authorized(folderId)
+                                db.transaction { db.record(jobId, result) }
+                                control.progress(result)
+                            }
+                        }
+                    } else {
+                        control.commit {
+                            io.authorized(folderId)
+                            var newCover = false
+                            try {
+                                db.transaction {
+                                    if (linked.isEmpty() && metadata != null && db.copied(id) == null) {
+                                        publish(staged, id)
+                                        newCover = staged != null
+                                        db.insert(id, metadata!!, name, format, folder.label, "book", reference, newCover)
+                                        count(result, "imported")
+                                    } else if (linked.isNotEmpty()) {
+                                        for (book in linked) db.updateReference(book, reference, name, format, "available")
+                                        if (mustParse ||
+                                            linked.any { it["file_name"] != name || it["source_ref"] != reference.toString() }
+                                        ) {
+                                            count(result, "updated")
+                                        } else {
+                                            count(result, "skipped")
+                                        }
                                     } else {
                                         count(result, "skipped")
                                     }
-                                } else {
-                                    count(result, "skipped")
+                                    count(result, "done")
+                                    db.record(jobId, result)
                                 }
-                                count(result, "done")
-                                db.record(jobId, result)
+                            } catch (failure: Exception) {
+                                if (newCover && db.copied(id) == null) File(context.dataDir, "covers/$id.jpg").delete()
+                                throw failure
                             }
-                        } catch (failure: Exception) {
-                            if (newCover && db.copied(id) == null) File(context.dataDir, "covers/$id.jpg").delete()
-                            throw failure
+                            control.progress(result)
                         }
-                        control.progress(result)
                     }
                     if (mustParse && (size == null || modified == null)) {
                         if (checks.size >= 5000) checks.remove(checks.keys.first())
@@ -339,10 +360,11 @@ internal class NativeBookImporter(
                 db.transaction {
                     if (listing.getBoolean("complete") && result.getInt("failed") == 0 && result.getJSONArray("errors").length() == 0) {
                         for (book in known) {
-                            if (JSONObject(book["source_ref"]!!).getString("documentId") !in
-                                seen
+                            if (JSONObject(book["source_ref"]!!).getString("documentId") !in seen &&
+                                book["file_availability"] != "missing"
                             ) {
                                 db.availability(book, "missing")
+                                result.put("missing", (if (result.has("missing")) result.getInt("missing") else 0) + 1)
                             }
                         }
                     }

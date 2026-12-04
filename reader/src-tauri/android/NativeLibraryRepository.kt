@@ -114,8 +114,8 @@ internal class NativeLibraryRepository(
                 }
 
                 "booksByIds" -> {
-                    val arr = payload.optJSONArray("ids") ?: JSONArray()
-                    val reqIds = (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }
+                    val arr = if (payload.has("ids") && !payload.isNull("ids")) payload.getJSONArray("ids") else JSONArray()
+                    val reqIds = (0 until arr.length()).mapNotNull { idx -> (arr.get(idx) as? String)?.takeIf { it.isNotBlank() } }
                     val map = booksByIds(reqIds)
                     val outObj = JSONObject()
                     for ((k, v) in map) outObj.put(k, v)
@@ -190,14 +190,21 @@ internal class NativeLibraryRepository(
     ): List<Map<String, String?>> =
         database.rawQuery(sql, args.toTypedArray()).use { cursor ->
             val result = ArrayList<Map<String, String?>>()
-            while (cursor.moveToNext()) result.add(row(cursor))
+            val cols = cursor.columnNames
+            while (cursor.moveToNext()) result.add(row(cursor, cols))
             result
         }
 
-    private fun row(cursor: Cursor) =
-        cursor.columnNames.withIndex().associate { (i, name) ->
-            name to if (cursor.isNull(i)) null else cursor.getString(i)
+    private fun row(
+        cursor: Cursor,
+        cols: Array<String> = cursor.columnNames,
+    ): Map<String, String?> {
+        val map = HashMap<String, String?>(cols.size * 2)
+        for (i in cols.indices) {
+            map[cols[i]] = if (cursor.isNull(i)) null else cursor.getString(i)
         }
+        return map
+    }
 
     private fun execute(
         sql: String,
@@ -299,6 +306,7 @@ internal class NativeLibraryRepository(
         args: List<String>,
         transform: (Map<String, String?>) -> JSONObject,
         comparator: Comparator<JSONObject>? = null,
+        acceptRow: ((Map<String, String?>) -> Boolean)? = null,
         accept: (JSONObject) -> Boolean,
     ): JSONObject {
         val offset = integer(payload, "offset", 0, Int.MAX_VALUE)
@@ -308,15 +316,27 @@ internal class NativeLibraryRepository(
         val candidates = if (comparator == null) null else ArrayList<JSONObject>()
         var total = 0L
         database.rawQuery(sql, args.toTypedArray()).use { cursor ->
+            val cols = cursor.columnNames
             while (cursor.moveToNext()) {
-                val dto = transform(row(cursor))
-                if (!accept(dto)) continue
-                if (candidates != null) {
-                    candidates.add(dto)
-                } else if (total >= offset && items.length() < limit) {
-                    items.put(dto)
+                val r = row(cursor, cols)
+                if (acceptRow != null) {
+                    if (!acceptRow(r)) continue
+                    if (candidates != null) {
+                        candidates.add(transform(r))
+                    } else if (total >= offset && items.length() < limit) {
+                        items.put(transform(r))
+                    }
+                    total++
+                } else {
+                    val dto = transform(r)
+                    if (!accept(dto)) continue
+                    if (candidates != null) {
+                        candidates.add(dto)
+                    } else if (total >= offset && items.length() < limit) {
+                        items.put(dto)
+                    }
+                    total++
                 }
-                total++
             }
         }
         if (candidates != null && comparator != null) {
@@ -376,32 +396,77 @@ internal class NativeLibraryRepository(
                 "recent", "pinned" -> pins + recent + "id"
                 else -> if (reading) "coalesce(last_read_at,added_at) DESC,added_at DESC,id" else pins + recent + "added_at DESC,id"
             }
-        val collator = Collator.getInstance(Locale.CHINESE)
-        val comparator =
-            if (sort == "title" || sort == "author") {
-                Comparator<JSONObject> { a, b ->
-                    val pinOrder =
-                        ((b.get("pinnedAt") as? Number)?.toDouble() ?: 0.0).compareTo((a.get("pinnedAt") as? Number)?.toDouble() ?: 0.0)
-                    if (pinOrder != 0) {
-                        pinOrder
-                    } else {
-                        val textOrder = collator.compare(normalize(a.getString(sort)), normalize(b.getString(sort)))
-                        if (textOrder != 0) textOrder else a.getString("id").compareTo(b.getString("id"))
-                    }
+        val whereParts = ArrayList<String>(2)
+        val args = ArrayList<String>(2)
+        if (kind == "paper") whereParts.add("kind='paper'")
+        else if (kind == "book") whereParts.add("(kind IS NULL OR kind!='paper')")
+        val whereClause = if (whereParts.isEmpty()) "" else " WHERE " + whereParts.joinToString(" AND ")
+        val acceptRow: (Map<String, String?>) -> Boolean = { row ->
+            val explicit = row["reading_status"]?.let { if (it == "unread") "unmarked" else it }
+            val effective =
+                if (explicit != null && explicit in STATUSES) {
+                    explicit
+                } else if ((number(row["last_read_at"])?.toDouble() ?: 0.0) > 0) {
+                    "reading"
+                } else {
+                    "unmarked"
                 }
+            val rowKind = if (row["kind"] == "paper") "paper" else "book"
+            val matchStatusAndKind = (!reading || effective == "reading") && (status == null || effective == status) && (kind == null || rowKind == kind)
+            if (!matchStatusAndKind) {
+                false
+            } else if (words.isEmpty()) {
+                true
             } else {
-                null
+                val rawTags = row["tags"] ?: fail("library_schema_mismatch")
+                val tags = parseStored(rawTags, true) as JSONArray
+                val tokens =
+                    ArrayList<String>(2 + tags.length()).apply {
+                        add(normalize(row["title"] ?: ""))
+                        add(normalize(row["author"] ?: ""))
+                        for (i in 0 until tags.length()) {
+                            add(normalize(tags.get(i) as? String ?: fail("library_schema_mismatch")))
+                        }
+                    }
+                words.all { word -> tokens.any { it.contains(word) } }
             }
-        return page(payload, "SELECT * FROM books ORDER BY $order", emptyList(), ::bookDto, comparator) { dto ->
-            val effective = effectiveStatus(dto)
-            val tags = dto.getJSONArray("tags")
-            val tokens =
-                listOf(dto.getString("title"), dto.getString("author")) +
-                    (0 until tags.length()).map { tags.get(it) as? String ?: fail("library_schema_mismatch") }
-            (!reading || effective == "reading") && (status == null || effective == status) &&
-                (kind == null || (if (dto.optString("kind") == "paper") "paper" else "book") == kind) &&
-                words.all { word -> tokens.any { normalize(it).contains(word) } }
         }
+        if (sort == "title" || sort == "author") {
+            val offset = integer(payload, "offset", 0, Int.MAX_VALUE)
+            val limit = integer(payload, "limit", 50, 256)
+            if (limit == 0) fail("invalid_payload")
+            val collator = Collator.getInstance(Locale.CHINESE)
+            data class SortEntry(val row: Map<String, String?>, val pinned: Double, val normKey: String, val id: String)
+            val entries = ArrayList<SortEntry>()
+            database.rawQuery("SELECT * FROM books$whereClause ORDER BY $order", args.toTypedArray()).use { cursor ->
+                val cols = cursor.columnNames
+                while (cursor.moveToNext()) {
+                    val r = row(cursor, cols)
+                    if (!acceptRow(r)) continue
+                    val pinned = number(r["pinned_at"])?.toDouble() ?: 0.0
+                    val normKey = normalize(r[sort] ?: "")
+                    val id = r["id"] ?: fail("library_schema_mismatch")
+                    entries.add(SortEntry(r, pinned, normKey, id))
+                }
+            }
+            entries.sortWith { a, b ->
+                val pinOrder = b.pinned.compareTo(a.pinned)
+                if (pinOrder != 0) {
+                    pinOrder
+                } else {
+                    val textOrder = collator.compare(a.normKey, b.normKey)
+                    if (textOrder != 0) textOrder else a.id.compareTo(b.id)
+                }
+            }
+            val items = JSONArray()
+            entries
+                .asSequence()
+                .drop(offset)
+                .take(limit)
+                .forEach { items.put(bookDto(it.row)) }
+            return JSONObject().put("items", items).put("total", entries.size.toLong())
+        }
+        return page(payload, "SELECT * FROM books$whereClause ORDER BY $order", args, ::bookDto, null, acceptRow) { true }
     }
 
     private fun effectiveStatus(dto: JSONObject): String {
@@ -428,19 +493,23 @@ internal class NativeLibraryRepository(
             ANNOTATION_SELECT + (if (args.isEmpty()) "" else " WHERE a.book_id=?") + " ORDER BY a.created_at DESC,a.id",
             args,
             ::annotationDto,
-        ) { dto ->
-            val matchesQuery =
-                query.isEmpty() ||
-                    listOf("text", "note", "bookTitle", "bookAuthor").any { dto.optString(it).lowercase(Locale.ROOT).contains(query) }
-            val kind = if (dto.isNull("kind")) "highlight" else dto.optString("kind")
-            matchesQuery &&
-                when (filter) {
-                    "thoughts" -> !dto.isNull("note") && dto.optString("note").trim().isNotEmpty()
-                    "highlights" -> kind == "highlight"
-                    "bookmarks" -> kind == "bookmark"
-                    else -> true
-                }
-        }
+            null,
+            { row ->
+                val matchesQuery =
+                    query.isEmpty() ||
+                        listOf("text", "note", "book_title", "book_author").any {
+                            (row[it] ?: "").lowercase(Locale.ROOT).contains(query)
+                        }
+                val kind = row["kind"] ?: "highlight"
+                matchesQuery &&
+                    when (filter) {
+                        "thoughts" -> !(row["note"].isNullOrBlank())
+                        "highlights" -> kind == "highlight"
+                        "bookmarks" -> kind == "bookmark"
+                        else -> true
+                    }
+            },
+        ) { true }
     }
 
     private fun patchBook(payload: JSONObject): JSONObject {

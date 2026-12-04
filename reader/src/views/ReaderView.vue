@@ -34,6 +34,7 @@ import { toast } from '../services/toast'
 import { t } from '../i18n'
 import { searchBook, type SearchHit } from '../services/bookSearch'
 import { chatStream, aiConfigured, buildReaderMessages, readerRangeExcerpt, explainPrompt, READER_QUESTION_LIMIT, type ReaderAssistantContext, type ReaderAssistantMessage } from '../services/ai'
+import { renderAiMarkdown } from '../services/aiMarkdown'
 import TocList, { type TocItem } from '../components/TocList.vue'
 import ReadingModePanel from '../components/ReadingModePanel.vue'
 import TypographyPanel, { type TypographySection } from '../components/TypographyPanel.vue'
@@ -48,6 +49,7 @@ import { useReadingModes } from '../composables/useReadingModes'
 import ReadingModeLayer from '../components/ReadingModeLayer.vue'
 import OnyxInkLayer from '../components/OnyxInkLayer.vue'
 import { onyxEpd } from '../services/onyxEpd'
+import { onyxFrontLight, type OnyxLightPresetId } from '../services/onyxFrontLight'
 import { onyxNativeAccelerator } from '../services/onyxNativeAccelerator'
 import { EinkStreamAggregator } from '../services/einkStreamAggregator'
 import PagewiseCompanionToggle from '../components/PagewiseCompanionToggle.vue'
@@ -110,6 +112,39 @@ const effectiveReader = computed(() => ({ ...settings.reader, ...effectiveTypogr
   theme: publicationBaseline.value ? 'light' as const : effectiveTypography.value.theme ?? settings.reader.theme }))
 const loading = ref(true)
 const error = ref('')
+const isTouchDevice = typeof window !== 'undefined' && ('ontouchstart' in window || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0))
+const epubQuickLightOpen = ref(false)
+const frontLightState = ref(onyxFrontLight.getState())
+function applyEpubLightPreset(preset: OnyxLightPresetId) {
+  frontLightState.value = onyxFrontLight.applyPreset(preset)
+}
+function stepEpubLight(kind: 'cold' | 'warm', delta: number) {
+  const cur = kind === 'cold' ? frontLightState.value.cold : frontLightState.value.warm
+  frontLightState.value = kind === 'cold' ? onyxFrontLight.setCold(cur + delta) : onyxFrontLight.setWarm(cur + delta)
+}
+function stepQuickFontSize(delta: number) {
+  const current = settings.reader.fontSize
+  const next = Math.max(13, Math.min(34, current + delta))
+  if (next === current) return
+  settings.reader.fontSize = next
+  applyPrefs()
+}
+async function changeActiveAnnotationColor(color: string) {
+  const active = activeAnnotation.value
+  if (!active || active.color === color) return
+  active.color = color
+  if (active.id) {
+    try {
+      const storage = await getStorage()
+      await storage.updateAnnotation(active.id, { color })
+      const stored = annotations.value.find(a => a.id === active.id)
+      if (stored) stored.color = color
+      drawStoredAnnotations()
+    } catch {
+      toast(t('reader.noteSaveFailed'), 'error')
+    }
+  }
+}
 const reportReaderFailure = inject(readerActivityKey, () => () => {})()
 watch(error, value => { if (value) reportReaderFailure() })
 const toc = ref<TocItem[]>([])
@@ -352,7 +387,7 @@ let searchSession = 0
 // ---- AI 阅读助手 ----
 const aiMessages = ref<ReaderAssistantMessage[]>([])
 const aiInput = ref('')
-const aiInputOpen = ref(false)
+const aiInputOpen = ref(true)
 const aiScope = ref('')
 let aiAbort: AbortController | undefined
 const readerContext = createReaderContext()
@@ -438,7 +473,7 @@ async function sendAi(text?: string, suppliedContext?: ReaderAssistantContext) {
 function aiExplainSelection() {
   if (!selection.value) return
   const selected = selection.value.text
-  selection.value = null
+  clearSelection()
   panel.value = 'ai'
   showBars()
   sendAi(explainPrompt(settings.language), { kind: 'selection', text: selected.slice(0, 1500), truncated: selected.length > 1500, chapter: '' })
@@ -454,6 +489,28 @@ function stopAi() {
   aiAbort?.abort()
   aiAbort = undefined
   aiStreaming.value = false
+}
+
+async function saveAiReplyToBookNote(replyText: string) {
+  const note = replyText.trim()
+  if (!note) return
+  try {
+    const storage = await getStorage()
+    const rec: Omit<AnnotationRec, 'id'> = {
+      bookId,
+      kind: 'highlight',
+      cfi: currentCfi.value || view?.lastLocation?.cfi || 'ai-note',
+      text: (aiScope.value || chapterLabel.value || meta.value?.title || 'AI 笔记').slice(0, 200),
+      note,
+      color: 'yellow',
+      createdAt: Date.now(),
+    }
+    const id = await storage.addAnnotation(rec)
+    annotations.value.push({ ...rec, id })
+    toast(settings.language === 'en' ? 'Saved to book notes' : '已存入本书笔记', 'success')
+  } catch (err) {
+    toast(`${t('common.saveFailed')}: ${err instanceof Error ? err.message : String(err)}`, 'error')
+  }
 }
 
 // 关闭任一入口都同步撤销请求，避免隐藏面板的旧回答续写、清空草稿或进入历史。
@@ -642,7 +699,7 @@ function applyPrefs(strict = false) {
   const prefs = effectiveReader.value
   try {
     // 墨水屏: 去掉翻页动画 (残影)
-    if (modes.einkActive.value) view.renderer.removeAttribute('animated')
+    if (modes.einkActive.value || modes.einkDevice) view.renderer.removeAttribute('animated')
     else view.renderer.setAttribute('animated', '')
     const layout = readerLayout.value
     // 跨章连续滚动 (docs/continuous-scroll.md §11): 滚动模式、非固定版式、非竖排时开启; 先于 flow 设置,
@@ -818,9 +875,12 @@ onBeforeUnmount(() => {
 
 function onRelocate(e: CustomEvent) {
   const { cfi, fraction: frac, tocItem } = e.detail
+  const rendererEvent = e.currentTarget === view && e.detail?.range === recommendationRelocateRange
+  const capturedReason = typeof recommendationRelocateReason === 'string' ? recommendationRelocateReason : null
+  const reason = rendererEvent ? (pageTurning || autoReading.value ? 'page' : capturedReason) : null
   const primary = !loading.value && !typographyApplying.value && readerSession.relocate({ cfi: cfi ?? '', fraction: frac ?? 0 })
   if (primary) {
-    modes.onRelocate(e.detail)
+    modes.onRelocate({ ...e.detail, reason: reason ?? (typeof e.detail?.reason === 'string' ? e.detail.reason : undefined) })
     dj.onRelocate(e.detail)
     if (ttsState.value === 'playing' || modes.progressActive.value) pingReadingAuto()
     else pingReading()
@@ -836,8 +896,6 @@ function onRelocate(e: CustomEvent) {
   updatePages(e.detail)
   updateMarginals()
   const atEnd = view?.renderer?.atEnd
-  const rendererEvent = e.currentTarget === view && e.detail?.range === recommendationRelocateRange
-  const reason = rendererEvent ? (pageTurning || autoReading.value ? 'page' : recommendationRelocateReason) : null
   if (typeof atEnd === 'boolean' && endRecommendationGate.observe({
     bookId: String(route.params.id || ''), atEnd, primary, loading: loading.value,
     unstable: typographyApplying.value, navigating: readerSession.navigating, inspecting: readerSession.inspecting,
@@ -865,20 +923,39 @@ function updateMarginals() {
   const guiding = modes.progressActive.value
   const left = policy.footLeft && !guiding ? chapterLeftText.value : ''
   const right = policy.footRight && !guiding ? progressText.value : ''
-  feet.forEach(el => {
-    el.replaceChildren()
+  feet.forEach((el, idx) => {
     el.style.display = 'flex'
     el.style.fontSize = marginalSize
     el.style.gap = '1em'
+    const wantLeft = idx === 0 && left
+    const wantRight = idx === feet.length - 1 && right
+    if (!wantLeft && !wantRight) {
+      if (el.childNodes.length) el.replaceChildren()
+      return
+    }
+    const needCount = (wantLeft ? 1 : 0) + (wantRight ? 1 : 0)
+    if (el.childElementCount !== needCount) {
+      el.replaceChildren()
+      const mk = (end: boolean) => {
+        const span = document.createElement('span')
+        span.style.cssText = end ? 'margin-inline-start:auto;flex-shrink:0' : 'min-width:0;overflow:hidden;text-overflow:ellipsis'
+        return span
+      }
+      if (wantLeft) el.append(mk(false))
+      if (wantRight) el.append(mk(true))
+    }
+    let childIdx = 0
+    if (wantLeft) {
+      const node = el.children[childIdx++] as HTMLElement
+      if (node.textContent !== left) node.textContent = left
+      node.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis'
+    }
+    if (wantRight) {
+      const node = el.children[childIdx] as HTMLElement
+      if (node.textContent !== right) node.textContent = right
+      node.style.cssText = 'margin-inline-start:auto;flex-shrink:0'
+    }
   })
-  const put = (el: HTMLElement, text: string, end: boolean) => {
-    const span = document.createElement('span')
-    span.textContent = text
-    span.style.cssText = end ? 'margin-inline-start:auto;flex-shrink:0' : 'min-width:0;overflow:hidden;text-overflow:ellipsis'
-    el.append(span)
-  }
-  if (left) put(feet[0], left, false)
-  if (right) put(feet[feet.length - 1], right, true)
 }
 
 // ---- 页码 ----
@@ -2493,6 +2570,13 @@ function onSectionLoad(e: CustomEvent) {
     panel: anyOverlayOpen(), selection: nativeSelection() || !!selection.value,
     navigating: readerSession.navigating, interactive: isReaderInteractive(target), selectionGesture,
   })
+  let selectionTimer: ReturnType<typeof setTimeout> | null = null
+  const clearSelectionTimer = () => {
+    if (selectionTimer !== null && typeof clearTimeout === 'function') {
+      clearTimeout(selectionTimer)
+      selectionTimer = null
+    }
+  }
   const updateSelection = () => {
     if (!readerContext.current(context)) return
     const sel = doc.getSelection()
@@ -2508,6 +2592,7 @@ function onSectionLoad(e: CustomEvent) {
     try {
       const cfi = view.getCFI(index, sel.getRangeAt(0))
       selectionRange = sel.getRangeAt(0).cloneRange()
+      if (selection.value && selection.value.cfi === cfi && selection.value.text === text) return
       selection.value = cfi ? { cfi, text } : null
       dj.onSelection(index, selectionRange)
     } catch {
@@ -2523,10 +2608,22 @@ function onSectionLoad(e: CustomEvent) {
       selectionGesture = true
       // foliate's selectionchange handler can navigate at the page edge.
       e.stopImmediatePropagation()
+      clearSelectionTimer()
+      if (typeof setTimeout === 'function') {
+        selectionTimer = setTimeout(() => {
+          selectionTimer = null
+          updateSelection()
+        }, 40)
+      } else {
+        updateSelection()
+      }
+    } else {
+      clearSelectionTimer()
+      updateSelection()
     }
-    updateSelection()
   }, true)
   doc.addEventListener('mouseup', () => {
+    clearSelectionTimer()
     updateSelection()
     if (selectionGesture || nativeSelection() || Date.now() - pointerStartedAt > 350) suppressClickUntil = Date.now() + 700
   }, true)
@@ -2585,6 +2682,7 @@ function onSectionLoad(e: CustomEvent) {
     const t0 = e.changedTouches[0]
     const st = touchStart
     touchStart = null
+    clearSelectionTimer()
     updateSelection()
     if (blocked(e.target) || (st && Date.now() - st.t > 350 && st.moved <= 10)) {
       suppressClickUntil = Date.now() + 700
@@ -2925,7 +3023,7 @@ function setAnnotationBackground(doc: Document, key: string, range?: Range) {
 
 function drawEinkAnnotation(rects: Array<{ left: number; right: number; top: number; bottom: number }>, color: string, doc: Document) {
   const ns = 'http://www.w3.org/2000/svg'
-  const group = doc.createElementNS(ns, 'g')
+  const group = document.createElementNS(ns, 'g')
   group.setAttribute('fill', 'none')
   group.setAttribute('stroke', themeColors.value.fg)
   group.setAttribute('stroke-width', '2')
@@ -2937,7 +3035,7 @@ function drawEinkAnnotation(rects: Array<{ left: number; right: number; top: num
   }
   const vertical = doc.defaultView?.getComputedStyle(doc.documentElement).writingMode.startsWith('vertical')
   for (const rect of rects) for (const gap of style === 'double' ? [2, 6] : [2]) {
-    const line = doc.createElementNS(ns, 'line')
+    const line = document.createElementNS(ns, 'line')
     const coordinates = vertical
       ? { x1: rect.right + gap, x2: rect.right + gap, y1: rect.top, y2: rect.bottom }
       : { x1: rect.left, x2: rect.right, y1: rect.bottom + gap, y2: rect.bottom + gap }
@@ -2948,11 +3046,22 @@ function drawEinkAnnotation(rects: Array<{ left: number; right: number; top: num
 }
 
 function drawStoredAnnotations() {
-  for (const { doc } of view?.renderer?.getContents?.() ?? []) {
+  const contents = view?.renderer?.getContents?.() ?? []
+  const loadedIndices = new Set<number>(contents.map((c: { index?: number }) => c.index).filter((i: unknown): i is number => typeof i === 'number'))
+  for (const { doc } of contents) {
     doc.defaultView?.CSS?.highlights?.delete('lr-annotation')
     annotationRanges.delete(doc)
   }
+  const sections = view?.book?.sections as Array<{ id?: string }> | undefined
   for (const a of highlights.value) {
+    if (loadedIndices.size && sections?.length) {
+      const m = /^epubcfi\(\/6\/(\d+)/.exec(a.cfi)
+      if (m) {
+        const step = Number(m[1])
+        const idx = Math.floor(step / 2) - 1
+        if (Number.isInteger(idx) && idx >= 0 && idx < sections.length && !loadedIndices.has(idx)) continue
+      }
+    }
     try {
       view.addAnnotation({ value: a.cfi, color: a.color })
     } catch { /* 不属于当前分节的标注忽略 */ }
@@ -3022,9 +3131,13 @@ const highlightBarStyle = computed(() => {
     const top = Math.min(Math.max(minTop, rawTop), Math.max(minTop, window.innerHeight - barHeight - 16))
     const halfWidth = Math.min(window.innerWidth / 2 - 12, Math.max(20, (highlightBarWidth.value || 240) / 2 + 12))
     const clampedX = Math.max(halfWidth, Math.min(window.innerWidth - halfWidth, x))
+    const resolvedTop = Math.max(minTop, top)
+    if (window.innerWidth <= 600) {
+      return { top: `${resolvedTop}px` }
+    }
     return {
       left: `${clampedX}px`,
-      top: `${Math.max(minTop, top)}px`,
+      top: `${resolvedTop}px`,
       transform: 'translateX(-50%)',
     }
   } catch {
@@ -3060,7 +3173,13 @@ async function addHighlight(color: string, withNote = false) {
     }
     noteDraft.value = ''
     activeAnnotation.value = { ...rec, draftContextId }
-    if (selection.value?.cfi === selected.cfi) selection.value = null
+    if (selection.value?.cfi === selected.cfi) {
+      if (typeof clearSelection === 'function') clearSelection()
+      else {
+        selection.value = null
+        for (const { doc } of view?.renderer?.getContents?.() ?? []) doc?.getSelection?.()?.removeAllRanges()
+      }
+    }
     return
   }
   highlightSaving = true
@@ -3073,7 +3192,13 @@ async function addHighlight(color: string, withNote = false) {
       view.addAnnotation({ value: rec.cfi, color })
     } catch { /* 绘制失败不影响保存 */ }
     // 仅在选区仍是同一条时清理; 用户已选别的文字则保留新选区。
-    if (selection.value?.cfi === selected.cfi) selection.value = null
+    if (selection.value?.cfi === selected.cfi) {
+      if (typeof clearSelection === 'function') clearSelection()
+      else {
+        selection.value = null
+        for (const { doc } of view?.renderer?.getContents?.() ?? []) doc?.getSelection?.()?.removeAllRanges()
+      }
+    }
     toast(t('reader.highlighted'), 'success')
   } catch (error) {
     toast(`${t('reader.highlightSaveFailed')} ${error instanceof Error ? error.message : ''}`.trim(), 'error')
@@ -3619,6 +3744,11 @@ watch(anyOverlayOpen, (open, prev) => {
     onyxEpd.repaintAfterOverlayClose('regal')
   }
 })
+watch(() => Boolean(selection.value), (open, prev) => {
+  if (!(modes.einkActive.value || modes.einkDevice)) return
+  if (open && !prev) onyxEpd.repaintAfterOverlayClose('gu', 80)
+  else if (!open && prev) onyxEpd.repaintAfterOverlayClose('regal', 32)
+})
 
 // ---- 伴读 (docs/pagewise-companion.md) ----
 const dj = usePagewiseCompanion({
@@ -3765,7 +3895,9 @@ onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
   document.addEventListener('fullscreenchange', syncFullscreenState)
   document.addEventListener('visibilitychange', onVisibilityCheckpoint)
-  showBars(true)
+  if (!(modes.einkActive.value || modes.einkDevice || settings.readingMode.eink.enabled)) {
+    showBars(true)
+  }
   try {
     const storage = await getStorage()
     const book = await storage.getBook(bookId)
@@ -3850,7 +3982,10 @@ onMounted(async () => {
     const foliateBook = await makeFoliateBook(file)
     if (!typographyBookOwner.adopt(foliateBook)) return
     if (!readerContext.current(context)) { typographyBookOwner.release(); return }
-    bookTypographyContext.value = await resolveBookTypographyContext(foliateBook, { languageHint: meta.value.language, generatedText: isTextLike(meta.value.format), current: () => readerContext.current(context) })
+    const ctxCacheKey = isTextLike(meta.value.format)
+      ? undefined
+      : `${bookId}:${meta.value.language ?? ''}:${foliateBook.sections?.length ?? 0}:${foliateBook.rendition?.layout ?? ''}`
+    bookTypographyContext.value = await resolveBookTypographyContext(foliateBook, { languageHint: meta.value.language, generatedText: isTextLike(meta.value.format), cacheKey: ctxCacheKey, current: () => readerContext.current(context) })
     if (!readerContext.current(context)) { typographyBookOwner.release(); return }
     const openedView = view
     await openedView.open(foliateBook)
@@ -3925,6 +4060,11 @@ onMounted(async () => {
     if (!readerContext.current(context)) return
     loading.value = false
     if (view.lastLocation?.cfi) onRelocate(new CustomEvent('relocate', { detail: view.lastLocation }))
+    if (modes.einkActive.value || modes.einkDevice) {
+      requestAnimationFrame(() => {
+        if (readerContext.current(context)) onyxEpd.repaint('regal')
+      })
+    }
     if (flattenToc(toc.value).length <= 1) void applySmartToc()
     // Reconcile the listening panel without navigating or overwriting reading progress.
     listenDetached.value = true
@@ -4037,9 +4177,9 @@ onBeforeRouteLeave(async () => {
 
 <template>
   <div class="reader" :class="[{ 'bars-on': barsVisible, 'portrait-scroll': portraitView && effectiveFlow === 'scrolled', 'eink-reduced-motion': modes.einkActive.value || modes.einkDevice }, modes.shellClass.value]" :data-reader-theme="themeColors.bg === '#000000' ? 'dark' : 'light'" :style="{ background: themeColors.bg, color: themeColors.fg }">
-    <!-- 工具栏隐藏时: 鼠标/触摸轻点上下边缘呼出 -->
-    <div v-if="!barsVisible" class="bar-peek top" aria-hidden="true" @mouseenter="showBars()" @click="showBars()" @pointerdown.stop="showBars()" />
-    <div v-if="!barsVisible" class="bar-peek bottom" aria-hidden="true" @mouseenter="showBars()" @click="showBars()" @pointerdown.stop="showBars()" />
+    <!-- 工具栏隐藏时: 桌面端鼠标/笔轻点上下边缘呼出；触屏与墨水屏让位给拇指翻页热区 -->
+    <div v-if="!barsVisible && !modes.einkActive.value && !modes.einkDevice && !isTouchDevice" class="bar-peek top" aria-hidden="true" @mouseenter="showBars()" @click="showBars()" @pointerdown.stop="showBars()" />
+    <div v-if="!barsVisible && !modes.einkActive.value && !modes.einkDevice && !isTouchDevice" class="bar-peek bottom" aria-hidden="true" @mouseenter="showBars()" @click="showBars()" @pointerdown.stop="showBars()" />
 
     <!-- 全屏时右上角悬浮退出按钮 -->
     <button
@@ -4167,6 +4307,49 @@ onBeforeRouteLeave(async () => {
           </div>
         </div>
       </div>
+      <div v-if="modes.einkActive.value || modes.einkDevice" class="eink-quick-strip" role="toolbar" aria-label="墨水屏快捷控制">
+        <button type="button" class="eink-quick-btn" @click="onyxEpd.repaint('gc')">全刷</button>
+        <button
+          v-if="frontLightState.supported"
+          type="button"
+          class="eink-quick-btn"
+          :class="{ active: epubQuickLightOpen }"
+          @click="frontLightState = onyxFrontLight.refresh(); epubQuickLightOpen = !epubQuickLightOpen"
+        >前光</button>
+        <button type="button" class="eink-quick-btn" @click="stepQuickFontSize(-1)">A−</button>
+        <button type="button" class="eink-quick-btn" @click="stepQuickFontSize(1)">A+</button>
+        <button
+          type="button"
+          class="eink-quick-btn"
+          :class="{ active: scribbleEnabled }"
+          :aria-pressed="scribbleEnabled"
+          @click="scribbleEnabled = !scribbleEnabled"
+        >手写</button>
+        <button
+          type="button"
+          class="eink-quick-btn"
+          :class="{ active: dj.outlineOpen.value }"
+          @click="dj.openOutline()"
+        >伴读</button>
+      </div>
+      <div v-if="(modes.einkActive.value || modes.einkDevice) && epubQuickLightOpen && frontLightState.supported" class="eink-light-popover card">
+        <div class="eink-light-presets">
+          <button type="button" class="eink-quick-btn" @click="applyEpubLightPreset('daylight')">日间</button>
+          <button type="button" class="eink-quick-btn" @click="applyEpubLightPreset('eyecare')">护眼</button>
+          <button type="button" class="eink-quick-btn" @click="applyEpubLightPreset('night')">夜间</button>
+          <button type="button" class="eink-quick-btn" @click="applyEpubLightPreset('off')">关闭</button>
+        </div>
+        <div class="eink-light-steppers">
+          <span>冷光 {{ frontLightState.cold }}%</span>
+          <button type="button" class="eink-quick-btn" @click="stepEpubLight('cold', -10)">−</button>
+          <button type="button" class="eink-quick-btn" @click="stepEpubLight('cold', 10)">+</button>
+          <template v-if="frontLightState.ctmSupported">
+            <span>暖光 {{ frontLightState.warm }}%</span>
+            <button type="button" class="eink-quick-btn" @click="stepEpubLight('warm', -10)">−</button>
+            <button type="button" class="eink-quick-btn" @click="stepEpubLight('warm', 10)">+</button>
+          </template>
+        </div>
+      </div>
     </header>
 
     <!-- 正文与宽屏分屏工作区 -->
@@ -4257,7 +4440,17 @@ onBeforeRouteLeave(async () => {
                 </div>
               </template>
               <div v-for="(m, i) in aiMessages" :key="i" class="ai-msg" :class="m.role">
-                <div class="ai-bubble">{{ m.content }}<span v-if="m.role === 'assistant' && aiStreaming && i === aiMessages.length - 1" class="ai-cursor">▍</span></div>
+                <div v-if="m.role === 'assistant'" class="ai-bubble ai-md">
+                  <div v-html="renderAiMarkdown(m.content)" />
+                  <span v-if="aiStreaming && i === aiMessages.length - 1" class="ai-cursor">▍</span>
+                </div>
+                <div v-else class="ai-bubble">{{ m.content }}</div>
+                <button
+                  v-if="m.role === 'assistant' && m.complete !== false && m.content.trim() && (!aiStreaming || i !== aiMessages.length - 1)"
+                  type="button"
+                  class="btn btn-sm ai-save-note"
+                  @click="saveAiReplyToBookNote(m.content)"
+                >{{ settings.language === 'en' ? 'Save to book notes' : '存入本书笔记' }}</button>
                 <p v-if="m.role === 'assistant' && m.complete === false && (!aiStreaming || i !== aiMessages.length - 1)" class="analysis-scope">{{ t('ai.incompleteReply') }}</p>
               </div>
             </div>
@@ -4504,34 +4697,51 @@ onBeforeRouteLeave(async () => {
       <button v-else class="btn btn-sm" @click="sourceError = ''">{{ t('common.close') }}</button>
     </div>
 
-    <!-- 高亮选区浮条 (就近浮动式微型工具栏) -->
-    <div v-if="selection" ref="highlightBarRef" class="highlight-bar card" :style="highlightBarStyle">
+    <!-- 高亮选区浮条 (就近浮动式微型工具栏; 墨水屏固定双行几何避免重排闪屏) -->
+    <div v-if="selection" ref="highlightBarRef" class="highlight-bar card" :class="{ 'highlight-bar--eink': modes.einkActive.value }" :style="highlightBarStyle">
       <p v-if="localDraftError" role="alert" style="flex-basis: 100%; margin: 0">{{ localDraftError }}</p>
-      <button class="btn btn-sm" @click="copySelectedText">{{ t('reader.copySelection') }}</button>
-      <button v-if="hasNativeDictionary" class="btn btn-sm" @click="lookupSelectedDictionary">{{ settings.language === 'en' ? 'Dictionary' : '查词典' }}</button>
-      <button v-if="!modes.einkActive.value || highlightMoreOpen" class="btn btn-sm" @click="selectSectionText">{{ t('reader.selectSection') }}</button>
-      <span class="hl-hint">{{ t('reader.highlight') }}</span>
-      <button
-        v-for="name in Object.keys(HIGHLIGHT_COLORS)"
-        :key="name"
-        type="button"
-        class="hl-color"
-        :style="annotationSwatchStyle(name as string, modes.einkActive.value)"
-        :title="t(annotationLabelKey(name as string, modes.einkActive.value))"
-        :aria-label="t(annotationLabelKey(name as string, modes.einkActive.value))"
-        @click="addHighlight(name as string)"
-      ><span>{{ t(annotationLabelKey(name as string, modes.einkActive.value)) }}</span></button>
-      <button class="btn btn-sm" @click="addHighlight('yellow', true)"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H10l-4.3 3.4A1 1 0 0 1 4 19.6V6a2 2 0 0 1 1-2zm1 2v11.5L9.3 15H19V6H6zm2 2.5h8a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2zm0 3h5a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2z"/></svg>{{ t('reader.writeNote') }}</button>
-      <button v-if="modes.einkActive.value" type="button" class="btn btn-sm" :aria-expanded="highlightMoreOpen" @click="highlightMoreOpen = !highlightMoreOpen">{{ t('common.more') }}</button>
-      <button v-if="!modes.einkActive.value || highlightMoreOpen" class="btn btn-sm" @click="aiExplainSelection"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M10 3a1 1 0 0 1 .95.68l1.3 3.9a3 3 0 0 0 1.9 1.9l3.9 1.3a1 1 0 0 1 0 1.9l-3.9 1.3a3 3 0 0 0-1.9 1.9l-1.3 3.9a1 1 0 0 1-1.9 0l-1.3-3.9a3 3 0 0 0-1.9-1.9l-3.9-1.3a1 1 0 0 1 0-1.9l3.9-1.3a3 3 0 0 0 1.9-1.9l1.3-3.9A1 1 0 0 1 10 3zm8-1a1 1 0 0 1 .95.68l.4 1.2.97.32a1 1 0 0 1 0 1.9l-.97.32-.4 1.2a1 1 0 0 1-1.9 0l-.4-1.2-.97-.32a1 1 0 0 1 0-1.9l.97-.32.4-1.2A1 1 0 0 1 18 2z"/></svg>{{ t('ai.explain') }}</button>
-      <button v-if="dj.selectionKey.value && (!modes.einkActive.value || highlightMoreOpen)" class="btn btn-sm" @click="dj.openKeyCard(); selection = null">{{ t('companion.why') }}</button>
-      <button v-if="!fixedLayout && (!modes.einkActive.value || highlightMoreOpen)" class="btn btn-sm" @click="listenFromSelection"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 3a7 7 0 0 0-7 7v1.1A3.5 3.5 0 0 0 3 14.5v2A3.5 3.5 0 0 0 6.5 20H8a1 1 0 0 0 1-1v-7a1 1 0 0 0-1-1h-.9A5 5 0 0 1 12 5a5 5 0 0 1 4.9 6H16a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h1.5a3.5 3.5 0 0 0 3.5-3.5v-2a3.5 3.5 0 0 0-2-3.16V10a7 7 0 0 0-7-7z"/></svg>{{ t('tts.listenFromSelection') }}</button>
-      <button class="icon-btn" :title="t('common.cancel')" :aria-label="t('common.cancel')" @click="clearSelection"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M6.3 6.3a1 1 0 0 1 1.4 0L12 10.58l4.3-4.3a1 1 0 1 1 1.4 1.42L13.42 12l4.3 4.3a1 1 0 0 1-1.42 1.4L12 13.42l-4.3 4.3a1 1 0 0 1-1.4-1.42L10.58 12l-4.3-4.3a1 1 0 0 1 0-1.4z"/></svg></button>
+      <div class="hl-row">
+        <span class="hl-hint">{{ t('reader.highlight') }}</span>
+        <button
+          v-for="name in Object.keys(HIGHLIGHT_COLORS)"
+          :key="name"
+          type="button"
+          class="hl-color"
+          :style="annotationSwatchStyle(name as string, modes.einkActive.value)"
+          :title="t(annotationLabelKey(name as string, modes.einkActive.value))"
+          :aria-label="t(annotationLabelKey(name as string, modes.einkActive.value))"
+          @click="addHighlight(name as string)"
+        ><span>{{ t(annotationLabelKey(name as string, modes.einkActive.value)) }}</span></button>
+        <button class="icon-btn" :title="t('common.cancel')" :aria-label="t('common.cancel')" @click="clearSelection"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M6.3 6.3a1 1 0 0 1 1.4 0L12 10.58l4.3-4.3a1 1 0 1 1 1.4 1.42L13.42 12l4.3 4.3a1 1 0 0 1-1.42 1.4L12 13.42l-4.3 4.3a1 1 0 0 1-1.4-1.42L10.58 12l-4.3-4.3a1 1 0 0 1 0-1.4z"/></svg></button>
+      </div>
+      <div class="hl-row">
+        <button class="btn btn-sm" @click="addHighlight('yellow', true)"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H10l-4.3 3.4A1 1 0 0 1 4 19.6V6a2 2 0 0 1 1-2zm1 2v11.5L9.3 15H19V6H6zm2 2.5h8a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2zm0 3h5a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2z"/></svg>{{ t('reader.writeNote') }}</button>
+        <button class="btn btn-sm" @click="aiExplainSelection"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M10 3a1 1 0 0 1 .95.68l1.3 3.9a3 3 0 0 0 1.9 1.9l3.9 1.3a1 1 0 0 1 0 1.9l-3.9 1.3a3 3 0 0 0-1.9 1.9l-1.3 3.9a1 1 0 0 1-1.9 0l-1.3-3.9a3 3 0 0 0-1.9-1.9l-3.9-1.3a1 1 0 0 1 0-1.9l3.9-1.3a3 3 0 0 0 1.9-1.9l1.3-3.9A1 1 0 0 1 10 3zm8-1a1 1 0 0 1 .95.68l.4 1.2.97.32a1 1 0 0 1 0 1.9l-.97.32-.4 1.2a1 1 0 0 1-1.9 0l-.4-1.2-.97-.32a1 1 0 0 1 0-1.9l.97-.32.4-1.2A1 1 0 0 1 18 2z"/></svg>{{ t('ai.explain') }}</button>
+        <button v-if="hasNativeDictionary" class="btn btn-sm" @click="lookupSelectedDictionary">{{ settings.language === 'en' ? 'Dictionary' : '查词典' }}</button>
+        <button class="btn btn-sm" @click="copySelectedText">{{ t('reader.copySelection') }}</button>
+        <button v-if="dj.selectionKey.value" class="btn btn-sm" @click="dj.openKeyCard(); clearSelection()">{{ t('companion.why') }}</button>
+        <button v-if="!fixedLayout" class="btn btn-sm" @click="listenFromSelection"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 3a7 7 0 0 0-7 7v1.1A3.5 3.5 0 0 0 3 14.5v2A3.5 3.5 0 0 0 6.5 20H8a1 1 0 0 0 1-1v-7a1 1 0 0 0-1-1h-.9A5 5 0 0 1 12 5a5 5 0 0 1 4.9 6H16a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h1.5a3.5 3.5 0 0 0 3.5-3.5v-2a3.5 3.5 0 0 0-2-3.16V10a7 7 0 0 0-7-7z"/></svg>{{ t('tts.listenFromSelection') }}</button>
+        <button v-if="!modes.einkActive.value" class="btn btn-sm" @click="selectSectionText">{{ t('reader.selectSection') }}</button>
+      </div>
     </div>
 
     <!-- 标注详情 / 想法编辑浮层 -->
     <div v-if="activeAnnotation" class="annotation-pop card" role="dialog" :aria-label="t('reader.writeNote')">
       <p class="quote">{{ activeAnnotation.text }}</p>
+      <div class="hl-row" style="margin-bottom: 8px">
+        <button
+          v-for="name in Object.keys(HIGHLIGHT_COLORS)"
+          :key="name"
+          type="button"
+          class="hl-color"
+          :class="{ active: activeAnnotation.color === name }"
+          :style="annotationSwatchStyle(name as string, modes.einkActive.value)"
+          :title="t(annotationLabelKey(name as string, modes.einkActive.value))"
+          :aria-label="t(annotationLabelKey(name as string, modes.einkActive.value))"
+          :aria-pressed="activeAnnotation.color === name"
+          @click="changeActiveAnnotationColor(name as string)"
+        ><span>{{ t(annotationLabelKey(name as string, modes.einkActive.value)) }}</span></button>
+      </div>
       <p v-if="!activeAnnotation.id" class="draft-hint">{{ t('reader.ideaDraftHint') }}</p>
       <p v-if="annotationRecoveryNotice" class="draft-hint" role="status">{{ annotationRecoveryNotice }}</p>
       <textarea
@@ -4964,6 +5174,56 @@ onBeforeRouteLeave(async () => {
 .reader-more-item:hover, .reader-more-item:focus-visible {
   background: var(--surface-2);
   outline: none;
+}
+.eink-quick-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  flex-basis: 100%;
+}
+.eink-quick-btn {
+  min-height: 40px;
+  padding: 4px 12px;
+  border: 1.5px solid currentColor;
+  background: var(--card);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.eink-quick-btn.active {
+  background: var(--text);
+  color: var(--bg);
+}
+.eink-light-popover {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  flex-basis: 100%;
+}
+.eink-light-presets,
+.eink-light-steppers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.hl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.hl-color.active {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 .reader-more-item:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 .reader-more-item.auto-on {
@@ -5952,10 +6212,28 @@ onBeforeRouteLeave(async () => {
 }
 .ai-msg {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
 }
 .ai-msg.user {
-  justify-content: flex-end;
+  align-items: flex-end;
 }
+.ai-bubble.ai-md {
+  white-space: normal;
+}
+.ai-md :deep(p) { margin: 0 0 8px; }
+.ai-md :deep(p:last-child) { margin-bottom: 0; }
+.ai-md :deep(ul), .ai-md :deep(ol) { margin: 6px 0; padding-left: 20px; }
+.ai-md :deep(li) { margin: 3px 0; }
+.ai-md :deep(blockquote) { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--border-strong); color: var(--text-2); }
+.ai-md :deep(pre) { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border); overflow-x: auto; white-space: pre-wrap; font-size: 13px; }
+.ai-md :deep(code) { font-family: monospace; font-size: 0.92em; padding: 1px 4px; border: 1px solid var(--border); }
+.ai-md :deep(pre code) { padding: 0; border: 0; }
+.ai-md :deep(h1), .ai-md :deep(h2), .ai-md :deep(h3), .ai-md :deep(h4) { margin: 8px 0 4px; font-size: 15px; font-weight: 700; }
+.ai-md :deep(table) { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 13px; }
+.ai-md :deep(th), .ai-md :deep(td) { border: 1px solid var(--border); padding: 4px 6px; text-align: left; }
+.ai-save-note { min-height: 36px; font-size: 12px; }
 .ai-bubble {
   max-width: 92%;
   padding: 10px 14px;

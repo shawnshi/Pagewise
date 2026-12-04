@@ -30,7 +30,13 @@ internal class NativeManagementHost(
     private var ready = false
     private var closed = false
     private val visibility = NativePageVisibilityFence()
-    private val dispatcher = NativeManagementDispatcher(activity, ::dispatchWebAction, ::stateChanged)
+    private val dispatcher =
+        NativeManagementDispatcher(
+            activity,
+            ::dispatchWebAction,
+            ::stateChanged,
+            ::libraryMutated,
+        )
     private val pages = NativePagesController(activity, dispatcher::request, ::navigate, repaint)
 
     fun ready(handlers: JSONArray): JSONObject {
@@ -115,10 +121,9 @@ internal class NativeManagementHost(
                         } else {
                             pages.hide()
                             webView()?.requestFocus()
-                            (activity as? MainActivity)?.repaintManagementNow("regal")
                         }
                         reply(JSONObject().put("applied", true).put("visible", action == "show"), null)
-                        main.post { if (!closed) repaint() }
+                        if (action == "show") main.post { if (!closed) repaint() }
                     } catch (failure: Exception) {
                         reply(null, if (failure is NativeStateFailure) failure.code else "native_pages_error")
                     }
@@ -143,6 +148,14 @@ internal class NativeManagementHost(
                 pages.invalidatePreferences()
                 emit("pagewise-native-state-changed", JSONObject())
                 repaint()
+            }
+        }
+    }
+
+    private fun libraryMutated() {
+        activity.runOnUiThread {
+            if (!closed && ready) {
+                runCatching { emit("pagewise-library-mutated", JSONObject()) }
             }
         }
     }

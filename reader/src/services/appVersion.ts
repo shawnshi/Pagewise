@@ -1,1 +1,1 @@
-export const CURRENT_VERSION = '2.7.0'
+export const CURRENT_VERSION = '2.8.1'

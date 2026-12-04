@@ -234,8 +234,77 @@ export async function readTextTitle(blob: Blob, fileName: string, format: 'txt' 
 type ConvertedText = { epub: Blob; title: string }
 const CONVERTER_VERSION = `text-${TEXT_EPUB_LAYOUT}-1`
 const CACHE_BYTES = 32 * 1024 * 1024
+const IDB_CACHE_NAME = 'pagewise_txt_epub_cache'
+const IDB_STORE_NAME = 'epubs'
+const IDB_MAX_BYTES = 64 * 1024 * 1024
+const IDB_MAX_ENTRIES = 5
 const converted = new Map<Blob, { key: string; result: ConvertedText; bytes: number }>()
 let converting = false
+
+async function openTxtCacheDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return null
+  return new Promise(resolve => {
+    try {
+      const req = indexedDB.open(IDB_CACHE_NAME, 1)
+      req.onupgradeneeded = () => {
+        const db = req.result
+        if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+          db.createObjectStore(IDB_STORE_NAME, { keyPath: 'id' })
+        }
+      }
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => resolve(null)
+    } catch { resolve(null) }
+  })
+}
+
+async function readTxtEpubIdb(cacheId: string): Promise<ConvertedText | null> {
+  const db = await openTxtCacheDb()
+  if (!db) return null
+  try {
+    return await new Promise<ConvertedText | null>(resolve => {
+      const tx = db.transaction(IDB_STORE_NAME, 'readwrite')
+      const store = tx.objectStore(IDB_STORE_NAME)
+      const getReq = store.get(cacheId)
+      getReq.onsuccess = () => {
+        const rec = getReq.result as { id: string; title: string; bytes: ArrayBuffer; size: number; accessedAt: number } | undefined
+        if (!rec || !(rec.bytes instanceof ArrayBuffer)) { resolve(null); return }
+        rec.accessedAt = Date.now()
+        store.put(rec)
+        resolve({ epub: new Blob([rec.bytes], { type: 'application/epub+zip' }), title: rec.title })
+      }
+      getReq.onerror = () => resolve(null)
+    })
+  } catch { return null } finally { db.close() }
+}
+
+async function writeTxtEpubIdb(cacheId: string, res: ConvertedText): Promise<void> {
+  if (res.epub.size > IDB_MAX_BYTES) return
+  const db = await openTxtCacheDb()
+  if (!db) return
+  try {
+    const bytes = await res.epub.arrayBuffer()
+    await new Promise<void>(resolve => {
+      const tx = db.transaction(IDB_STORE_NAME, 'readwrite')
+      const store = tx.objectStore(IDB_STORE_NAME)
+      const allReq = store.getAll()
+      allReq.onsuccess = () => {
+        const list = (allReq.result as Array<{ id: string; size: number; accessedAt: number }>)
+          .filter(item => item.id !== cacheId)
+          .sort((a, b) => a.accessedAt - b.accessedAt)
+        let total = bytes.byteLength + list.reduce((s, x) => s + (x.size || 0), 0)
+        while (list.length && (list.length >= IDB_MAX_ENTRIES || total > IDB_MAX_BYTES)) {
+          const drop = list.shift()!
+          total -= drop.size || 0
+          store.delete(drop.id)
+        }
+        store.put({ id: cacheId, title: res.title, bytes, size: bytes.byteLength, accessedAt: Date.now() })
+      }
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+    })
+  } catch { /* ignore */ } finally { db.close() }
+}
 
 /** Blob identity is immutable; filename/format/version also participate in session reuse. */
 export async function convertToEpub(blob: Blob, fileName: string, format: 'txt' | 'md', signal?: AbortSignal): Promise<ConvertedText> {
@@ -243,6 +312,7 @@ export async function convertToEpub(blob: Blob, fileName: string, format: 'txt' 
   if (format !== 'txt' && format !== 'md') throw new Error('Unsupported text format')
   if (blob.size > 64 * 1024 * 1024) throw new Error('Text file exceeds 64 MiB conversion budget')
   const key = JSON.stringify([fileName, format, CONVERTER_VERSION])
+  const idbKey = `${fileName}|${format}|${blob.size}|${CONVERTER_VERSION}`
   const cached = converted.get(blob)
   if (cached?.key === key) {
     converted.delete(blob); converted.set(blob, cached)
@@ -251,6 +321,10 @@ export async function convertToEpub(blob: Blob, fileName: string, format: 'txt' 
   if (converting) throw new Error('Text conversion busy')
   converting = true
   try {
+    if (format === 'txt' && blob.size >= 256 * 1024) {
+      const persisted = await readTxtEpubIdb(idbKey)
+      if (persisted && !signal?.aborted) return persisted
+    }
     // Measured worker startup dominates tiny files; reserve off-thread conversion for heavy TXT.
     const result = format === 'md' || blob.size < 256 * 1024
       ? await convertToEpubLocal(blob, fileName, format)
@@ -276,6 +350,9 @@ export async function convertToEpub(blob: Blob, fileName: string, format: 'txt' 
         } catch (error) { cleanup(); reject(error) }
       })
     if (signal?.aborted) throw new DOMException('Conversion cancelled', 'AbortError')
+    if (format === 'txt' && blob.size >= 256 * 1024) {
+      void writeTxtEpubIdb(idbKey, result)
+    }
     const bytes = blob.size + result.epub.size
     if (bytes <= CACHE_BYTES) {
       converted.delete(blob)

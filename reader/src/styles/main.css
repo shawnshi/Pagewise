@@ -54,7 +54,7 @@
   --text-3: #777777;      /* 次级印刷文案 */
   --border: #bbbbbb;
   --border-strong: #000000;
-  --overlay: #111111;     /* 避免半透明抖动点阵 */
+  --overlay: rgba(17, 17, 17, 0.35);
   --skeleton: #eeeeee;
   --skeleton-shine: #ffffff;
 
@@ -135,7 +135,7 @@
   --text-3: #999999;
   --border: #555555;
   --border-strong: #ffffff;
-  --overlay: #000000;
+  --overlay: rgba(0, 0, 0, 0.55);
   --skeleton: #222222;
   --skeleton-shine: #333333;
 
