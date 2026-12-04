@@ -4,24 +4,38 @@
 
 # 知页阅读器 · Pagewise
 
-面向文石（Onyx BOOX）Android 墨水屏设备的本地阅读应用。当前版本为 **2.8.2**，Android 版本码为 **2008002**。
+面向文石（Onyx BOOX）Android 墨水屏设备的本地阅读应用。当前版本为 **2.8.3**，Android 版本码为 **2008003**。
 
 项目专为 BOOX Android 设备设计与调优。浏览器仅用于前端组件开发与单元测试，不提供桌面、iOS 或 PWA 发行版。
 
 ## 当前状态
 
-2.8.2 已在 **Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 上完成构建、覆盖安装与设备端冷启动核验：
+2.8.3 已在 **Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 上完成构建、覆盖安装与真机页签切换/设置统计交互核验：
 
 | 变体 | 桌面显示名称 | 包名 | 下载 |
 |---|---|---|---|
-| Release | 知页 | `io.pagewise.reader` | [Pagewise-2.8.2-release.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.2/Pagewise-2.8.2-release.apk) |
-| Debug | 知页 2.8.2 测试版 | `io.pagewise.reader.debug` | [Pagewise-2.8.2-debug.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.2/Pagewise-2.8.2-debug.apk) |
+| Release | 知页 | `io.pagewise.reader` | [Pagewise-2.8.3-release.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.3/Pagewise-2.8.3-release.apk) |
+| Debug | 知页 2.8.3 测试版 | `io.pagewise.reader.debug` | [Pagewise-2.8.3-debug.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.3/Pagewise-2.8.3-debug.apk) |
 
 ### 校验信息 (SHA-256)
-- **Release APK (`Pagewise-2.8.2-release.apk`)**:
-  `c0f4215d7c78ee830f9cc544eeff0fdc2c1a80a877c9dce39a56061b580b8f48`
-- **Debug APK (`Pagewise-2.8.2-debug.apk`)**:
-  `df4f1ff10db378cc12ec4c03d87cdebd4cdcf094b73a23583a475b1b02374f4a`
+- **Release APK (`Pagewise-2.8.3-release.apk`)**:
+  `e7a2ca7da37ac25e71f03597602e9205579199877e0f6794914cc4a721ae55a8`
+- **Debug APK (`Pagewise-2.8.3-debug.apk`)**:
+  `3aed4ee3ebbd53a4c0ea3d3116f1f95e466ecd5b5365536f317417200e7e88eb`
+
+### 2.8.3 核心演进：消除设置页导航锁死与统计/设置 10x 体验升级
+
+1. **设置页 `settings_conflict` 自愈与切换防卡死根治**：
+   - 补齐 `navigateBlocked` 全链路原生弹窗穿透（`nativePages.ts` → `NativePagesPlugin` → `NativeManagementHost` → `NativePagesController`），当后台围栏拦截跳转时立即在原生前景弹出核对恢复对话框，不再被不透明原生壳遮挡报错；
+   - 解除设置页顶栏图标与更多菜单对「核对未保存设置 / 恢复」的隐藏限制，并在设置页打开时执行非阻塞后台状态核验与 `settingsGet` 新鲜快照渲染，`settings.ts` 补充 `readingMode.eink.*` 可重试恢复白名单；
+   - `NativeSettingsPanel` 引入全路径规范快照同步（`syncPreferencesFromRaw`）与冲突自动重拉刷新（`handlePatchFailure`），切换服务商或连击开关不再触发 CAS 失步。
+2. **原生设置页（`NativeSettingsPanel`）10x 操控升级**：
+   - 新增跨分组实时设置搜索框（匹配中英文名称/分类/路径，支持页内直切与编辑）；
+   - 左侧设置目录按钮实时展示两行摘要（如语言/外观/每日目标、E-Ink/GC16 间隔、字号/行距/翻页、AI 服务商与密钥状态）；
+   - 阅读与声音分区新增 3 枚一键场景预设（`墨水屏专注`、`大字护眼`、`学术双栏`），并在「中英文混排实时校准沙盒」底部内置 `A−` / `A+` / `行距 −` / `行距 +` 实时直调。
+3. **原生阅读统计页（`NativeStatsPanel`）10x 直观体验**：
+   - 概览新增「目标达成 %」与「较昨日差值」徽章，支持 `15m / 30m / 45m / 60m` 一键目标预设，本周卡片增加周累计/达标率/日均汇总；
+   - 趋势页新增 `全部 / 图书 / 论文` 内联切换胶囊、3 栏区间 KPI 卡片（含上期对比与活跃日均）及基于 E-Ink 前景条的书目/逐日比例条；年历页上方展示本月累计/活跃/达标三项汇总卡片。
 
 ### 2.8.2 核心演进：沉浸阅读心流、手写工作台与万卷书库操控 10x 升级
 

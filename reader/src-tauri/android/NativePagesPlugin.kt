@@ -80,6 +80,10 @@ class NativePagesPlugin(
                                 host?.reply(payload) ?: JSONObject().put("accepted", false)
                             }
 
+                            "navigateBlocked" -> {
+                                host?.navigateBlocked(payload) ?: JSONObject().put("acknowledged", false)
+                            }
+
                             else -> {
                                 throw NativeStateFailure("unsupported_action")
                             }

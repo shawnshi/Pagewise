@@ -321,17 +321,66 @@ internal class NativeStatsPanel(
             root.addView(NativeUi.colophonTailpiece(activity, "READING REGISTER · NO DATA", background))
             return
         }
-        todayCard.addView(ui.metric(duration(overview.getDouble("todaySeconds")), tr("今天已记录", "Recorded today")))
+        val goalMinutes = result.getInt("goalMinutes")
+        val todaySec = overview.getDouble("todaySeconds")
+        val yesterdaySec = overview.getDouble("yesterdaySeconds")
+        val heroRow =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.BOTTOM
+            }
+        heroRow.addView(
+            ui.metric(duration(todaySec), tr("今天已记录", "Recorded today")),
+            LinearLayout.LayoutParams(0, -2, 1f),
+        )
+        val badgeCol =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = android.view.Gravity.END
+            }
+        if (goalMinutes > 0) {
+            val pct = ((todaySec / (goalMinutes * 60.0)) * 100.0).toInt().coerceAtLeast(0)
+            badgeCol.addView(
+                TextView(activity).apply {
+                    text = tr("目标 ", "Goal ") + "$pct%"
+                    textSize = 13f
+                    typeface = NativeUi.monoTypeface(true)
+                    fontFeatureSettings = "tnum"
+                    setTextColor(if (pct >= 100) background else ui.primary)
+                    setBackground(ui.shape(if (pct >= 100) ui.primary else ui.sunkenSurface, ui.primary, 1))
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                },
+            )
+        }
+        val deltaSec = todaySec - yesterdaySec
+        val deltaSign =
+            when {
+                deltaSec >= 60.0 -> "↑ +" + duration(deltaSec)
+                deltaSec <= -60.0 -> "↓ −" + duration(-deltaSec)
+                else -> tr("较昨日持平", "Even vs yest.")
+            }
+        badgeCol.addView(
+            TextView(activity).apply {
+                text = deltaSign
+                textSize = 12f
+                typeface = NativeUi.monoTypeface(false)
+                fontFeatureSettings = "tnum"
+                setTextColor(ui.secondary)
+                setPadding(0, dp(4), 0, 0)
+            },
+        )
+        heroRow.addView(badgeCol)
+        todayCard.addView(heroRow)
         todayCard.addView(
             text(
-                tr("昨天", "Yesterday") + ": " + duration(overview.getDouble("yesterdaySeconds")) + " · " + tr("连续阅读", "Current streak") +
+                tr("昨天", "Yesterday") + ": " + duration(yesterdaySec) + " · " + tr("连续阅读", "Current streak") +
                     " ${overview.getJSONObject("streak").getInt("current")} " +
                     tr("天", "days"),
             ).apply { fontFeatureSettings = "tnum" },
         )
-        val goalActionsRow = NativeActionFlow(activity).apply { setPadding(0, dp(4), 0, dp(8)) }
+        val goalActionsRow = NativeActionFlow(activity).apply { setPadding(0, dp(4), 0, dp(4)) }
         goalActionsRow.addView(
-            button(tr("每日目标", "Daily goal") + ": ${result.getInt("goalMinutes")} min") { editGoal() }
+            button(tr("每日目标", "Daily goal") + ": $goalMinutes min") { editGoal() }
                 .apply {
                     typeface = NativeUi.monoTypeface(false)
                     fontFeatureSettings = "tnum"
@@ -339,6 +388,18 @@ internal class NativeStatsPanel(
         )
         goalActionsRow.addView(how)
         todayCard.addView(goalActionsRow)
+        val quickGoalRow = NativeActionFlow(activity).apply { setPadding(0, 0, 0, dp(8)) }
+        for (presetMin in listOf(15, 30, 45, 60)) {
+            quickGoalRow.addView(
+                ui.button("${presetMin}m", goalMinutes == presetMin) {
+                    quickPatchGoal(presetMin)
+                }.apply {
+                    textSize = 13f
+                    fontFeatureSettings = "tnum"
+                }.also { goalButtons.add(it) },
+            )
+        }
+        todayCard.addView(quickGoalRow)
         val week = overview.getJSONArray("week")
         val todayWeek =
             (0 until week.length()).map { week.getJSONObject(it) }.firstOrNull { it.getBoolean("isToday") }
@@ -394,7 +455,22 @@ internal class NativeStatsPanel(
                 ),
             )
         }
-        weekCard.addView(ui.note(tr("本周（点击日期查看书目）", "This week (tap for books)")))
+        var weekTotalSec = 0.0
+        var weekMetCount = 0
+        for (i in 0 until week.length()) {
+            val d = week.getJSONObject(i)
+            weekTotalSec += d.getDouble("seconds")
+            if (d.getBoolean("met")) weekMetCount++
+        }
+        val weekAvgSec = if (week.length() > 0) weekTotalSec / week.length() else 0.0
+        weekCard.addView(
+            ui.note(
+                tr("本周累计 ", "Week total ") + duration(weekTotalSec) +
+                    " · " + tr("达标 ", "Goal met ") + "$weekMetCount/${week.length()}" + tr(" 天", "d") +
+                    " · " + tr("日均 ", "Daily avg ") + duration(weekAvgSec) +
+                    "（" + tr("点击日期查看书目", "tap day for books") + "）",
+            ).apply { fontFeatureSettings = "tnum" },
+        )
         val weekStrip =
             LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -535,19 +611,22 @@ internal class NativeStatsPanel(
         navRow.addView(
             button(tr("下一期", "Next")) { shift(1) }.apply { isEnabled = canNextPeriod },
         )
-        navRow.addView(
-            button(tr("类型", "Kind")) {
-                choose(
-                    listOf("all", "book", "paper"),
-                    listOf(tr("全部类型", "All kinds"), tr("图书", "Books"), tr("论文记录", "Paper records")),
-                ) {
-                    state.kind = it
-                    state.offset = 0
-                    state.bookOffset = 0
-                    load()
-                }
-            },
-        )
+        for ((kId, kLabel) in listOf(
+            "all" to tr("全部", "All kinds"),
+            "book" to tr("图书", "Books"),
+            "paper" to tr("论文", "Papers"),
+        )) {
+            navRow.addView(
+                ui.button(kLabel, state.kind == kId) {
+                    if (!closed && !saving && state.kind != kId) {
+                        state.kind = kId
+                        state.offset = 0
+                        state.bookOffset = 0
+                        load()
+                    }
+                }.apply { textSize = 13f },
+            )
+        }
         navRow.addView(
             button(tr("选择年份", "Choose year")) {
                 val years = period.getJSONArray("years")
@@ -567,33 +646,46 @@ internal class NativeStatsPanel(
                         "paper" -> tr("论文记录", "Paper records")
                         else -> tr("类型未识别", "Unknown kind")
                     },
-                18f,
-            ),
+                16f,
+            ).apply {
+                typeface = NativeUi.monoTypeface(false)
+                fontFeatureSettings = "tnum"
+            },
         )
-        trendCard.addView(
-            text(
-                duration(period.getDouble("seconds")) + " · ${period.getInt("activeDays")} " + tr("活跃日", "active days") +
-                    " · ${period.getInt("bookCount")} " +
-                    tr("本/篇", "books/papers"),
-                22f,
-            ),
-        )
-        trendCard.addView(
-            text(
-                tr(
-                    "活跃日平均（每天至少 60 秒）",
-                    "Average per active day (at least 60s/day)",
-                ) + ": " + duration(period.getDouble("activeAverageSeconds")),
-            ),
-        )
-        period.optJSONObject("comparison")?.let { c ->
-            trendCard.addView(
-                text(
-                    tr("上期同期", "Previous comparable interval") + ": " + duration(c.getDouble("prevSeconds")) +
-                        if (c.isNull("deltaRatio")) "" else " · ${String.format(Locale.ROOT, "%+.1f%%", c.getDouble("deltaRatio") * 100)}",
-                ),
-            )
-        }
+        val cmpObj = period.optJSONObject("comparison")
+        val cmpHint =
+            if (cmpObj != null) {
+                val deltaText = if (cmpObj.isNull("deltaRatio")) "" else " (${String.format(Locale.ROOT, "%+.1f%%", cmpObj.getDouble("deltaRatio") * 100)})"
+                tr("同期 ", "Prev ") + duration(cmpObj.getDouble("prevSeconds")) + deltaText
+            } else {
+                tr("全区间累计", "Selected range")
+            }
+        val periodKpiRow =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(8) }
+                addView(
+                    ui.factBox(tr("本期时长", "Period time"), duration(period.getDouble("seconds")), cmpHint),
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) },
+                )
+                addView(
+                    ui.factBox(
+                        tr("活跃天数", "Active days"),
+                        "${period.getInt("activeDays")} " + tr("天", "d"),
+                        tr("活跃日均 ", "Avg ") + duration(period.getDouble("activeAverageSeconds")),
+                    ),
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) },
+                )
+                addView(
+                    ui.factBox(
+                        tr("涉猎书目", "Books read"),
+                        "${period.getInt("bookCount")} " + tr("本/篇", "items"),
+                        tr("活跃>=60s/天", "Min 60s/day"),
+                    ),
+                    LinearLayout.LayoutParams(0, -2, 1f),
+                )
+            }
+        trendCard.addView(periodKpiRow)
         val trend = period.getJSONArray("trend")
         if (trend.length() >
             0
@@ -762,7 +854,24 @@ internal class NativeStatsPanel(
         marks.optJSONObject("topBook")?.let { addBook(marksCard, it, tr("读得最久", "Top book") + ": ") }
         val books = result.getJSONObject("books")
         val items = books.getJSONArray("items")
-        for (i in 0 until items.length()) addBook(rankCard, items.getJSONObject(i))
+        val maxBookSec =
+            (0 until items.length()).maxOfOrNull { items.getJSONObject(it).getDouble("seconds") }?.coerceAtLeast(1.0) ?: 1.0
+        for (i in 0 until items.length()) {
+            val bk = items.getJSONObject(i)
+            val rankNum = state.bookOffset + i + 1
+            val bkSec = bk.getDouble("seconds")
+            val ratioPct = ((bkSec / maxBookSec) * 100.0).toInt().coerceIn(2, 100)
+            val holder = ui.column().apply {
+                setPadding(0, dp(2), 0, dp(4))
+            }
+            addBook(holder, bk, "#$rankNum ")
+            holder.addView(
+                NativeUi.foreEdgeProgressBar(activity, ratioPct, ink, ui.paper, 220).apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(8)).apply { bottomMargin = dp(4) }
+                },
+            )
+            rankCard.addView(holder)
+        }
         pager(books, state.bookOffset, {
             state.bookOffset = it
             load()
@@ -770,9 +879,53 @@ internal class NativeStatsPanel(
         val days = result.getJSONObject("days")
         val rows = days.getJSONArray("items")
         if (days.getInt("total") == 0) daysCard.addView(text(tr("此范围没有已记录的阅读时间。", "No recorded reading time in this range.")))
+        val maxDaySec =
+            (0 until rows.length()).maxOfOrNull { rows.getJSONObject(it).getDouble("seconds") }?.coerceAtLeast(1.0) ?: 1.0
         for (i in 0 until rows.length()) {
             val d = rows.getJSONObject(i)
-            daysCard.addView(button("${d.getString("day")}  ${duration(d.getDouble("seconds"))}") { load(d.getString("day")) })
+            val sec = d.getDouble("seconds")
+            val dayPct = ((sec / maxDaySec) * 100.0).toInt().coerceIn(2, 100)
+            val mark = if (goalMinutes > 0 && sec >= goalMinutes * 60.0) "■" else if (sec >= 60.0) "▣" else "□"
+            val dayWrap =
+                ui.column().apply {
+                    setBackground(ui.shape(ui.paper, ui.hairline, 1))
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { if (!closed && !saving) load(d.getString("day")) }
+                }
+            dayWrap.addView(
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    addView(
+                        TextView(activity).apply {
+                            text = "$mark  ${d.getString("day")}"
+                            textSize = 14f
+                            typeface = NativeUi.monoTypeface(true)
+                            fontFeatureSettings = "tnum"
+                            setTextColor(ui.primary)
+                        },
+                        LinearLayout.LayoutParams(0, -2, 1f),
+                    )
+                    addView(
+                        TextView(activity).apply {
+                            text = duration(sec)
+                            textSize = 14f
+                            typeface = NativeUi.monoTypeface(false)
+                            fontFeatureSettings = "tnum"
+                            setTextColor(ui.secondary)
+                        },
+                    )
+                },
+            )
+            dayWrap.addView(
+                NativeUi.foreEdgeProgressBar(activity, dayPct, ink, ui.paper, 220).apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(6)).apply { topMargin = dp(6) }
+                },
+            )
+            daysCard.addView(dayWrap)
         }
         pager(days, state.offset, {
             state.offset = it
@@ -852,6 +1005,38 @@ internal class NativeStatsPanel(
         }
         grid.addView(header)
         val rows = data.getJSONArray("rows")
+        var monthTotalSec = 0.0
+        var monthActiveDays = 0
+        var monthMetDays = 0
+        for (r in 0 until rows.length()) {
+            val cells = rows.getJSONArray(r)
+            for (c in 0 until cells.length()) {
+                if (cells.isNull(c)) continue
+                val d = cells.getJSONObject(c)
+                val sec = d.getDouble("seconds")
+                monthTotalSec += sec
+                if (sec >= 60.0) monthActiveDays++
+                if (d.optBoolean("met", false)) monthMetDays++
+            }
+        }
+        parent.addView(
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(8) }
+                addView(
+                    ui.factBox(tr("本月累计", "Month time"), duration(monthTotalSec)),
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) },
+                )
+                addView(
+                    ui.factBox(tr("活跃天数", "Active"), "$monthActiveDays " + tr("天", "d")),
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) },
+                )
+                addView(
+                    ui.factBox(tr("达标天数", "Goal met"), "$monthMetDays " + tr("天", "d")),
+                    LinearLayout.LayoutParams(0, -2, 1f),
+                )
+            },
+        )
         for (r in 0 until rows.length()) {
             val row =
                 LinearLayout(activity).apply {
@@ -1262,6 +1447,32 @@ internal class NativeStatsPanel(
                     listOf(AlertDialog.BUTTON_NEGATIVE to tr("返回", "Back")),
                 ).also { it.show() }
             dialog = dayDialog
+        }
+    }
+
+    private fun quickPatchGoal(minutes: Int) {
+        if (!confirmed || closed || saving) return
+        if (current.optInt("goalMinutes", -1) == minutes) return
+        saving = true
+        goalButtons.forEach { it.isEnabled = false }
+        val patch =
+            JSONObject()
+                .put("path", JSONArray().put("dailyGoalMinutes"))
+                .put("before", JSONObject().put("present", true).put("value", current.get("goalBefore")))
+                .put("after", JSONObject().put("present", true).put("value", minutes))
+        request("action.settingsPatch", JSONObject().put("patches", JSONArray().put(patch))) { result, failure ->
+            activity.runOnUiThread {
+                saving = false
+                if (!closed) {
+                    goalButtons.forEach { it.isEnabled = true }
+                    if (failure != null || result?.optBoolean("ok") != true) {
+                        status.text = tr("目标保存失败：", "Goal save failed: ") + (failure ?: "settings_commit_unconfirmed")
+                        repaint()
+                    } else {
+                        load()
+                    }
+                }
+            }
         }
     }
 

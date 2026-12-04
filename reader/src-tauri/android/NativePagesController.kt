@@ -433,6 +433,19 @@ internal class NativePagesController(
         if (editor != null) editor.flushForLeave(reply) else reply(null)
     }
 
+    fun onNavigateBlocked(code: String) {
+        if (disposed || !mounted) return
+        recoveryNeeded = true
+        recoveryToolbarButton?.visibility = View.VISIBLE
+        settingsPanel?.markRecoveryRequired(code)
+        if (code == "native_settings_unsaved" || code == "settings_recovery_required") {
+            showSettingsRecovery()
+        } else {
+            showError(code)
+        }
+        repaint()
+    }
+
     private fun closeEditorsAfterLeave(closeSettings: Boolean = true) {
         if (introductionEditor?.closeForLeave() == false) throw NativeStateFailure("native_operation_pending")
         if (noteEditor?.closeConfirmed() == false) throw NativeStateFailure("draft_unconfirmed")
@@ -690,6 +703,13 @@ internal class NativePagesController(
 
     fun invalidatePreferences() {
         preferencesStale = true
+    }
+
+    private fun applyPreferencesRaw(raw: String) {
+        preferences = JSONObject(raw)
+        lastPreferencesRaw = raw
+        preferencesStale = false
+        applyPreferencesTheme()
     }
 
     private fun applyPreferencesTheme() {
@@ -966,7 +986,7 @@ internal class NativePagesController(
         if (preferences.length() > 0 && !preferencesStale) {
             applyPreferencesTheme()
             renderContent()
-        } else if (preferences.length() > 0 && preferencesStale) {
+        } else if (preferences.length() > 0 && preferencesStale && page != "settings") {
             // Render immediately with last known preferences on resume from reader instead of blanking the shell.
             applyPreferencesTheme()
             renderContent()
@@ -1053,16 +1073,10 @@ internal class NativePagesController(
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
-        if (page !=
-            "settings"
-        ) {
-            val recBtn = NativeUi.iconButton(activity, label("核对恢复"), "recovery", foreground, background, ::showSettingsRecovery)
-            recBtn.visibility = if (recoveryNeeded) View.VISIBLE else View.GONE
-            recoveryToolbarButton = recBtn
-            toolbar.addView(recBtn)
-        } else {
-            recoveryToolbarButton = null
-        }
+        val recBtn = NativeUi.iconButton(activity, label("核对恢复"), "recovery", foreground, background, ::showSettingsRecovery)
+        recBtn.visibility = if (recoveryNeeded) View.VISIBLE else View.GONE
+        recoveryToolbarButton = recBtn
+        toolbar.addView(recBtn)
         toolbar.addView(
             NativeUi.iconButton(activity, label("全刷"), "refresh", foreground, background) {
                 (activity as? MainActivity)?.repaintManagementNow("gc")
@@ -1074,7 +1088,7 @@ internal class NativePagesController(
                 val actions =
                     (if (page in listOf("library", "reading")) libraryPanel?.menuActions().orEmpty() else emptyList()) +
                         listOf(label("刷新") to { refresh() }) +
-                        (if (page != "settings") listOf(label("核对未保存设置 / 恢复") to ::showSettingsRecovery) else emptyList()) +
+                        listOf(label("核对未保存设置 / 恢复") to ::showSettingsRecovery) +
                         pages.map { (key, title) -> label(title) to { navigate(pathFor(key)) } }
                 choose(label("菜单"), actions.map { it.first }) { index ->
                     if (!disposed && owner == generation) actions.getOrNull(index)?.second?.invoke()
@@ -4045,7 +4059,7 @@ internal class NativePagesController(
                 val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
                 val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
                 "v${info.versionName} ($code)"
-            }.getOrDefault("v2.8.0")
+            }.getOrDefault("v2.8.3")
         about.addView(
             text("Pagewise · Android · $pkgVersion", 16f, true).apply {
                 fontFeatureSettings = "tnum"
@@ -4076,8 +4090,8 @@ internal class NativePagesController(
                 repaint,
                 onLocalChange = {
                     applyPreferencesTheme()
-                    invalidatePreferences()
                 },
+                onPreferencesSynced = ::applyPreferencesRaw,
             )
         settingsPanel = panel
         val requested = settingsUiState.requested

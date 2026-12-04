@@ -68,8 +68,10 @@ export async function initializeNativePages(router: Router, pinia: Pinia): Promi
       .catch(() => {})
   }
   const onNavigate = (event: Event) => {
+    let rawPath: unknown
     void (async () => {
-      const path = jsonObject((event as CustomEvent).detail).path
+      rawPath = jsonObject((event as CustomEvent).detail).path
+      const path = rawPath
       if (typeof path !== 'string' || !safePath(path)) throw stateError('invalid_route')
       await recover()
       if (path === '@back') {
@@ -79,7 +81,13 @@ export async function initializeNativePages(router: Router, pinia: Pinia): Promi
       } else {
         await router.push(path)
       }
-    })().catch(() => toast('导航未完成；请先核对未保存设置或当前输入。', 'error'))
+    })().catch(error => {
+      toast('导航未完成；请先核对未保存设置或当前输入。', 'error')
+      void invoke('native_page', {
+        action: 'navigateBlocked',
+        payload: { path: typeof rawPath === 'string' ? rawPath : '', code: codeOf(error) },
+      }).catch(() => {})
+    })
   }
   window.addEventListener('pagewise-native-action', onAction)
   window.addEventListener('pagewise-native-navigate', onNavigate)

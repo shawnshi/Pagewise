@@ -124,3 +124,63 @@ test('Phase C: Native Android library ergonomics preserve architectural boundary
     assert.ok(ctrlSrc.includes(token), `NativePagesController.kt missing ${token}`)
   }
 })
+
+test('Phase D (Settings & Stats 10x + Recovery Fix): eliminate conflict/nav deadlock and enforce architectural boundaries', () => {
+  const settingsTs = read('src/stores/settings.ts')
+  assert.ok(settingsTs.includes("p.path[0] === 'readingMode' && p.path[1] === 'eink'"), 'settings.ts must allow retrying eink scalar drafts')
+
+  const nativePagesTs = read('src/services/nativePages.ts')
+  assert.ok(nativePagesTs.includes("action: 'navigateBlocked'"), 'nativePages.ts must notify native host when navigation is blocked')
+
+  const pluginKt = read('src-tauri/android/NativePagesPlugin.kt')
+  assert.ok(pluginKt.includes('"navigateBlocked"'), 'NativePagesPlugin.kt must route navigateBlocked')
+
+  const hostKt = read('src-tauri/android/NativeManagementHost.kt')
+  assert.ok(hostKt.includes('fun navigateBlocked('), 'NativeManagementHost.kt must forward navigateBlocked')
+
+  const ctrlKt = read('src-tauri/android/NativePagesController.kt')
+  for (const token of [
+    'fun onNavigateBlocked(',
+    'private fun applyPreferencesRaw(',
+    'onPreferencesSynced = ::applyPreferencesRaw',
+    'listOf(label("核对未保存设置 / 恢复") to ::showSettingsRecovery)',
+  ]) {
+    assert.ok(ctrlKt.includes(token), `NativePagesController.kt missing ${token}`)
+  }
+
+  const settingsKt = read('src-tauri/android/NativeSettingsPanel.kt')
+  for (const token of [
+    'syncPreferencesFromRaw',
+    'handlePatchFailure',
+    'markRecoveryRequired',
+    'inspectRecoveryStateQuietly',
+    'applyReadingPreset',
+    'stepReadingSetting',
+    'groupSummaryText',
+    'rebuildSearchResults',
+    'showSaveConfirmation',
+  ]) {
+    assert.ok(settingsKt.includes(token), `NativeSettingsPanel.kt missing ${token}`)
+  }
+
+  const statsKt = read('src-tauri/android/NativeStatsPanel.kt')
+  for (const token of [
+    'quickPatchGoal',
+    'weekTotalSec',
+    'periodKpiRow',
+    'maxBookSec',
+    'monthTotalSec',
+    'foreEdgeProgressBar',
+  ]) {
+    assert.ok(statsKt.includes(token), `NativeStatsPanel.kt missing ${token}`)
+  }
+
+  for (const [name, src] of [
+    ['NativeSettingsPanel.kt', settingsKt],
+    ['NativeStatsPanel.kt', statsKt],
+  ]) {
+    for (const forbidden of ['SharedPreferences', 'SQLiteDatabase', 'WebView(', 'android.webkit']) {
+      assert.ok(!src.includes(forbidden), `${name} must not contain ${forbidden}`)
+    }
+  }
+})

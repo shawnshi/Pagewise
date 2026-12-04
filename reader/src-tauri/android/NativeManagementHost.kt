@@ -142,6 +142,14 @@ internal class NativeManagementHost(
         emit("pagewise-native-navigate", JSONObject().put("path", path))
     }
 
+    fun navigateBlocked(payload: JSONObject): JSONObject {
+        requireMain()
+        if (!closed) {
+            pages.onNavigateBlocked(payload.optString("code", "native_settings_unsaved"))
+        }
+        return JSONObject().put("acknowledged", true)
+    }
+
     private fun stateChanged() {
         activity.runOnUiThread {
             if (!closed) {

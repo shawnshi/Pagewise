@@ -876,6 +876,7 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
   const retryable = (draft: SettingsDraft) => !!draft.intent || draft.patches.every(p =>
     p.after.present && (p.after.value === null || typeof p.after.value !== 'object') &&
     ((p.path.length === 2 && ['reader', 'pdf'].includes(p.path[0]!)) ||
+      (p.path.length === 3 && p.path[0] === 'readingMode' && p.path[1] === 'eink') ||
       (p.path.length === 1 && ['language', 'appearance', 'dailyGoalMinutes', 'autoReadSeconds', 'ttsEngine', 'ttsRate', 'ttsVoice', 'edgeVoice', 'localVoiceId', 'aiBaseUrl', 'aiApiKey', 'aiModel', 'httpProxy', 'corsProxy'].includes(p.path[0]!))))
   const recover = async (): Promise<NativeSettingsRecovery> => {
     recoveryFence = true; inspection = null

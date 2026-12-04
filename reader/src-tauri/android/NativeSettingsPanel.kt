@@ -27,6 +27,7 @@ internal class NativeSettingsPanel(
     private val changed: () -> Unit,
     private val repaint: () -> Unit,
     private val onLocalChange: () -> Unit = changed,
+    private val onPreferencesSynced: (String) -> Unit = {},
 ) {
     private var closed = false
     private var busy = false
@@ -41,7 +42,17 @@ internal class NativeSettingsPanel(
     private var frontLightStep = 10
     private val english = preferences.optString("language") == "en"
     private var statusView: TextView? = null
+    private var recoveryBanner: View? = null
+    private var searchField: EditText? = null
+    private var searchResultsContainer: LinearLayout? = null
+    private var groupHostsContainer: LinearLayout? = null
+    private var searchQuery: String = ""
+    private var cachedFieldsArray: JSONArray? = null
+    private var refreshSearchResults: (() -> Unit)? = null
+    private val navSummaryUpdaters = linkedMapOf<String, () -> Unit>()
     private val groupBuilders = linkedMapOf<String, () -> Unit>()
+    private var feedbackEpoch = 0L
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     private fun tr(
         zh: String,
@@ -151,9 +162,12 @@ internal class NativeSettingsPanel(
                     setPadding(ui.dp(4), ui.dp(2), ui.dp(4), ui.dp(6))
                 }
             statusView = feedbackView
+            recoveryBanner = recRowSettled
+            recRowSettled.visibility = if (recoveryNeeded) View.VISIBLE else View.GONE
             root.addView(feedbackView)
             providers = schema.getJSONArray("providers")
             val fields = schema.getJSONArray("fields")
+            cachedFieldsArray = fields
             fun buildGroup(
                 group: String,
                 title: String,
@@ -224,11 +238,88 @@ internal class NativeSettingsPanel(
                                         justificationMode = android.text.Layout.JUSTIFICATION_MODE_INTER_WORD
                                     }
                                     setTextColor(ui.body)
-                                    setPadding(0, ui.dp(8), 0, 0)
+                                    setPadding(0, ui.dp(8), 0, ui.dp(8))
                                 },
                             )
+                            val quickTuneRow = NativeActionFlow(activity)
+                            quickTuneRow.addView(
+                                button("A−") {
+                                    stepReadingSetting(fields, "reading", "reader.fontSize", -1.0)
+                                }.apply {
+                                    textSize = 13f
+                                    isEnabled = previewSize > 12f
+                                },
+                            )
+                            quickTuneRow.addView(
+                                button("A+") {
+                                    stepReadingSetting(fields, "reading", "reader.fontSize", 1.0)
+                                }.apply {
+                                    textSize = 13f
+                                    isEnabled = previewSize < 64f
+                                },
+                            )
+                            quickTuneRow.addView(
+                                button(tr("行距 −", "Line −")) {
+                                    stepReadingSetting(fields, "reading", "reader.lineHeight", -0.1)
+                                }.apply {
+                                    textSize = 13f
+                                    isEnabled = previewLh > 1.05f
+                                },
+                            )
+                            quickTuneRow.addView(
+                                button(tr("行距 +", "Line +")) {
+                                    stepReadingSetting(fields, "reading", "reader.lineHeight", 0.1)
+                                }.apply {
+                                    textSize = 13f
+                                    isEnabled = previewLh < 2.95f
+                                },
+                            )
+                            addView(quickTuneRow)
                         }
                     section.addView(sandbox)
+                    section.addView(ui.note(tr("快捷阅读预设", "Quick reading presets")))
+                    val presetFlow = NativeActionFlow(activity).apply { setPadding(0, 0, 0, ui.dp(8)) }
+                    presetFlow.addView(
+                        button(tr("墨水屏专注", "E-Ink Focus")) {
+                            applyReadingPreset(
+                                fields,
+                                tr("墨水屏专注", "E-Ink Focus"),
+                                listOf(
+                                    "readingMode.eink.enabled" to true,
+                                    "reader.flow" to "paginated",
+                                    "reader.theme" to "light",
+                                ),
+                            )
+                        }.apply { textSize = 13f },
+                    )
+                    presetFlow.addView(
+                        button(tr("大字护眼", "Large Print")) {
+                            applyReadingPreset(
+                                fields,
+                                tr("大字护眼", "Large Print"),
+                                listOf(
+                                    "reader.fontSize" to 22,
+                                    "reader.lineHeight" to 1.8,
+                                    "reader.maxColumnCount" to 1,
+                                ),
+                            )
+                        }.apply { textSize = 13f },
+                    )
+                    presetFlow.addView(
+                        button(tr("学术双栏", "Academic Two-Col")) {
+                            applyReadingPreset(
+                                fields,
+                                tr("学术双栏", "Academic Two-Col"),
+                                listOf(
+                                    "reader.fontSize" to 16,
+                                    "reader.lineHeight" to 1.5,
+                                    "reader.maxColumnCount" to 2,
+                                    "pdf.mode" to "paged",
+                                ),
+                            )
+                        }.apply { textSize = 13f },
+                    )
+                    section.addView(presetFlow)
                 }
                 if (group == "ai") {
                     section.addView(
@@ -457,12 +548,123 @@ internal class NativeSettingsPanel(
         val cached = cachedSchemaJson
         if (cached != null) {
             applySchema(cached)
+            inspectRecoveryStateQuietly()
         } else {
-            perform("settingsSchema", JSONObject(), applySchema) { code ->
+            perform("settingsSchema", JSONObject(), { schema ->
+                applySchema(schema)
+                inspectRecoveryStateQuietly()
+            }) { code ->
                 status.text = tr("设置定义加载失败：", "Schema load failed: ") + code
             }
         }
         return root
+    }
+
+    private fun inspectRecoveryStateQuietly() {
+        try {
+            request("action.settingsRecoveryInspect", JSONObject()) { inspectRes, err ->
+                activity.runOnUiThread {
+                    if (closed || err != null || inspectRes == null) return@runOnUiThread
+                    val state = inspectRes.optString("state")
+                    if (state == "decision_required" || state == "unresolved") {
+                        markRecoveryRequired(state)
+                    } else {
+                        recoveryNeeded = false
+                        recoveryBanner?.visibility = View.GONE
+                    }
+                    repaint()
+                }
+            }
+        } catch (_: Exception) { /* non-blocking inspection */ }
+    }
+
+    fun markRecoveryRequired(code: String) {
+        recoveryNeeded = true
+        recoveryBanner?.visibility = View.VISIBLE
+        statusView?.apply {
+            text =
+                tr(
+                    "存在未确认的设置变更（$code），请点击「核对未保存设置 / 恢复」查看与处理。",
+                    "Unconfirmed settings change ($code); tap Inspect / Recovery above.",
+                )
+            visibility = View.VISIBLE
+        }
+    }
+
+    private fun syncPreferencesFromRaw(raw: String) {
+        try {
+            val parsed = JSONObject(raw)
+            val existingKeys = mutableListOf<String>()
+            val curKeys = preferences.keys()
+            while (curKeys.hasNext()) existingKeys.add(curKeys.next())
+            for (k in existingKeys) preferences.remove(k)
+            val newKeys = parsed.keys()
+            while (newKeys.hasNext()) {
+                val k = newKeys.next()
+                preferences.put(k, parsed.get(k))
+            }
+            onPreferencesSynced(raw)
+            navSummaryUpdaters.values.forEach { it() }
+        } catch (_: Exception) { /* ignore malformed raw */ }
+    }
+
+    private fun showSaveConfirmation(message: String) {
+        val token = ++feedbackEpoch
+        statusView?.apply {
+            text = "✓ $message"
+            visibility = View.VISIBLE
+        }
+        mainHandler.postDelayed({
+            if (!closed && feedbackEpoch == token && statusView?.text?.startsWith("✓ ") == true) {
+                statusView?.apply {
+                    text = ""
+                    visibility = View.GONE
+                }
+                repaint()
+            }
+        }, 2600L)
+    }
+
+    private fun handlePatchFailure(
+        group: String,
+        code: String,
+        fallback: (() -> Unit)? = null,
+    ) {
+        if (code == "settings_conflict") {
+            statusView?.apply {
+                text = tr("检测到状态差异，正在同步最新设置…", "Syncing latest settings…")
+                visibility = View.VISIBLE
+            }
+            try {
+                request("state.settingsGet", JSONObject()) { stateRes, err ->
+                    activity.runOnUiThread {
+                        if (closed) return@runOnUiThread
+                        val raw = if (err == null) stateRes?.optString("raw").orEmpty() else ""
+                        if (raw.isNotEmpty()) {
+                            syncPreferencesFromRaw(raw)
+                            groupBuilders[group]?.invoke()
+                            refreshSearchResults?.invoke()
+                            statusView?.apply {
+                                text = tr("已自动同步最新设置，请再次点击调整。", "Synced to latest settings; please tap again.")
+                                visibility = View.VISIBLE
+                            }
+                        } else {
+                            showInlineError(code)
+                        }
+                        repaint()
+                    }
+                }
+            } catch (_: Exception) {
+                showInlineError(code)
+            }
+            return
+        }
+        if (code == "settings_recovery_required" || code == "native_settings_unsaved") {
+            markRecoveryRequired(code)
+            return
+        }
+        showInlineError(code)
+        fallback?.invoke()
     }
 
     private fun maskProxySummary(raw: String): String {
@@ -521,19 +723,106 @@ internal class NativeSettingsPanel(
         group: String,
         path: JSONArray,
         afterValue: Any,
+        result: JSONObject? = null,
+        feedbackText: String? = null,
     ) {
-        statusView?.apply {
-            text = ""
-            visibility = View.GONE
+        val syncedRaw = result?.optString("raw").orEmpty()
+        if (syncedRaw.isNotEmpty()) {
+            syncPreferencesFromRaw(syncedRaw)
+        } else {
+            setPreferenceAtPath(path, afterValue)
+            navSummaryUpdaters.values.forEach { it() }
         }
-        setPreferenceAtPath(path, afterValue)
         if (requiresFullReload(path)) {
             changed()
             return
         }
         groupBuilders[group]?.invoke()
+        refreshSearchResults?.invoke()
+        if (feedbackText != null) {
+            showSaveConfirmation(feedbackText)
+        } else {
+            statusView?.apply {
+                text = ""
+                visibility = View.GONE
+            }
+        }
         repaint()
         onLocalChange()
+    }
+
+    private fun stepReadingSetting(
+        fields: JSONArray,
+        group: String,
+        pathDot: String,
+        delta: Double,
+    ) {
+        val rule = findRule(fields, pathDot) ?: return
+        val path = rule.getJSONArray("path")
+        val parent = parentOf(path) ?: return
+        val key = path.getString(path.length() - 1)
+        if (!parent.has(key)) return
+        val currentVal = parent.get(key)
+        val curNum = (currentVal as? Number)?.toDouble() ?: currentVal.toString().toDoubleOrNull() ?: return
+        val minNum = rule.optDouble("min", 0.0)
+        val maxNum = rule.optDouble("max", 100.0)
+        val isInt = rule.optBoolean("integer")
+        val candidate = (curNum + delta).coerceIn(minNum, maxNum)
+        val nextVal: Any = if (isInt) kotlin.math.round(candidate).toLong() else kotlin.math.round(candidate * 100.0) / 100.0
+        if (nextVal.toString() == currentVal.toString()) return
+        val patch =
+            JSONObject()
+                .put("path", path)
+                .put("before", JSONObject().put("present", true).put("value", currentVal))
+                .put("after", JSONObject().put("present", true).put("value", nextVal))
+        val label = rule.getString(if (english) "labelEn" else "label")
+        perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), { res ->
+            commitSinglePatch(group, path, nextVal, res, "$label → $nextVal")
+        }, { code -> handlePatchFailure(group, code) })
+    }
+
+    private fun applyReadingPreset(
+        fields: JSONArray,
+        presetLabel: String,
+        entries: List<Pair<String, Any>>,
+    ) {
+        val patches = JSONArray()
+        var needsReload = false
+        for ((pathDot, targetVal) in entries) {
+            val rule = findRule(fields, pathDot) ?: continue
+            val path = rule.getJSONArray("path")
+            val parent = parentOf(path)
+            val key = path.getString(path.length() - 1)
+            val hasKey = parent != null && parent.has(key)
+            val beforeVal = if (hasKey) parent!!.get(key) else null
+            if (hasKey && beforeVal.toString() == targetVal.toString()) continue
+            if (requiresFullReload(path)) needsReload = true
+            patches.put(
+                JSONObject()
+                    .put("path", path)
+                    .put("before", JSONObject().put("present", hasKey).apply { if (hasKey) put("value", beforeVal) })
+                    .put("after", JSONObject().put("present", true).put("value", targetVal)),
+            )
+        }
+        if (patches.length() == 0) {
+            showSaveConfirmation(tr("已处于预设：$presetLabel", "Already on preset: $presetLabel"))
+            repaint()
+            return
+        }
+        perform("settingsPatch", JSONObject().put("patches", patches), { res ->
+            val raw = res.optString("raw")
+            if (raw.isNotEmpty()) syncPreferencesFromRaw(raw)
+            if (needsReload) {
+                changed()
+            } else {
+                groupBuilders["reading"]?.invoke()
+                groupBuilders["eink"]?.invoke()
+                refreshSearchResults?.invoke()
+                showSaveConfirmation(tr("已应用预设：$presetLabel", "Preset applied: $presetLabel"))
+                repaint()
+                onLocalChange()
+            }
+        }, { code -> handlePatchFailure("reading", code) })
     }
 
     private fun renderEinkSchemaFields(
@@ -560,9 +849,9 @@ internal class NativeSettingsPanel(
                                 "before",
                                 JSONObject().put("present", hasKey).apply { if (hasKey) put("value", currentVal) },
                             ).put("after", JSONObject().put("present", true).put("value", !currentVal))
-                    perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), {
-                        commitSinglePatch("eink", path, !currentVal)
-                    }, { code -> showInlineError(code) })
+                    perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), { res ->
+                        commitSinglePatch("eink", path, !currentVal, res, "$label → ${optionLabel(rule, !currentVal)}")
+                    }, { code -> handlePatchFailure("eink", code) })
                 }
             }
             section.addView(ui.settingRow(label, display, badgeState, toggleAction, toggleAction))
@@ -606,9 +895,9 @@ internal class NativeSettingsPanel(
                                         "before",
                                         JSONObject().put("present", hasTap).apply { if (hasTap) put("value", currentTap) },
                                     ).put("after", JSONObject().put("present", true).put("value", optVal))
-                            perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), {
-                                commitSinglePatch("eink", tapPath, optVal)
-                            }, { code -> showInlineError(code) })
+                            perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), { res ->
+                                commitSinglePatch("eink", tapPath, optVal, res, "${tapRule.getString(if (english) "labelEn" else "label")} → ${optionLabel(tapRule, optVal)}")
+                            }, { code -> handlePatchFailure("eink", code) })
                         }
                     }.apply {
                         NativeUi.styleTab(this, optVal == currentTap, ink, this@NativeSettingsPanel.background)
@@ -649,11 +938,11 @@ internal class NativeSettingsPanel(
                                         if (hasGc) put("value", prevGc)
                                     },
                                 ).put("after", JSONObject().put("present", true).put("value", pages))
-                        perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), {
+                        perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), { res ->
                             bridge?.configureGcInterval(pages)
-                            commitSinglePatch("eink", gcPath, pages)
+                            commitSinglePatch("eink", gcPath, pages, res, "GC16 → $caption")
                         }, { code ->
-                            showInlineError(code)
+                            handlePatchFailure("eink", code)
                             groupBuilders["eink"]?.invoke()
                             repaint()
                         })
@@ -872,18 +1161,169 @@ internal class NativeSettingsPanel(
         layout.onWideChanged = { isWide ->
             backToDirBtn.visibility = if (isWide) View.GONE else View.VISIBLE
         }
+        fun groupSummaryText(id: String): String {
+            val readerObj = preferences.optJSONObject("reader")
+            val einkObj = preferences.optJSONObject("readingMode")?.optJSONObject("eink")
+            return when (id) {
+                "general" -> {
+                    val lang = if (preferences.optString("language") == "en") "EN" else "中文"
+                    val app = when (preferences.optString("appearance", "system")) {
+                        "dark" -> tr("深色", "Dark")
+                        "light" -> tr("浅色", "Light")
+                        else -> tr("跟随系统", "System")
+                    }
+                    val goal = preferences.optInt("dailyGoalMinutes", 0)
+                    if (goal > 0) "$lang · $app · ${goal}m" else "$lang · $app"
+                }
+                "eink" -> {
+                    val on = if (einkObj?.optBoolean("enabled") == true) tr("已开启", "On") else tr("未开启", "Off")
+                    val gc = einkObj?.optInt("gcIntervalPages", 10) ?: 10
+                    "$on · GC ${gc}p"
+                }
+                "reading" -> {
+                    val fs = readerObj?.optInt("fontSize", 18) ?: 18
+                    val lh = readerObj?.optDouble("lineHeight", 1.6) ?: 1.6
+                    val flow = if (readerObj?.optString("flow") == "scrolled") tr("滚动", "Scroll") else tr("分页", "Paged")
+                    "${fs}sp · ${String.format(java.util.Locale.ROOT, "%.1f", lh)}x · $flow"
+                }
+                "ai" -> {
+                    val prov = provider()?.optString("label").orEmpty().ifEmpty { preferences.optString("aiProvider", "—") }
+                    val hasKey = preferences.optString("aiApiKey").isNotBlank()
+                    if (hasKey) "$prov · ${tr("已配密钥", "Key set")}" else "$prov · ${tr("未设密钥", "No key")}"
+                }
+                "network" -> {
+                    if (preferences.optString("httpProxy").isNotBlank()) tr("已配置代理", "Proxy set") else tr("直连", "Direct")
+                }
+                "folder" -> tr("扫描与权限", "Folder & scan")
+                "library" -> tr("布局与页容", "Layout & page")
+                "data" -> tr("备份与恢复", "Backup & restore")
+                else -> tr("版本与手册", "Version & manual")
+            }
+        }
+        val searchBoxRow =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(10) }
+            }
+        val searchInput =
+            ui.field().apply {
+                hint = tr("搜索设置项（字号、前光、翻页、AI、代理…）", "Search settings (font, light, paging, AI…)")
+                textSize = 14f
+                isSingleLine = true
+                imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            }
+        searchField = searchInput
+        val clearSearchBtn =
+            button("×") {
+                searchInput.setText("")
+                searchInput.clearFocus()
+            }.apply {
+                textSize = 15f
+                visibility = View.GONE
+            }
+        searchBoxRow.addView(searchInput, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = ui.dp(6) })
+        searchBoxRow.addView(clearSearchBtn)
         content.addView(backToDirBtn)
+        content.addView(searchBoxRow)
+        val searchResults = ui.column().apply { visibility = View.GONE }
+        searchResultsContainer = searchResults
+        val groupHosts = ui.column()
+        groupHostsContainer = groupHosts
+        content.addView(searchResults)
+        navSummaryUpdaters.clear()
         for ((id, caption) in captions) {
             val action =
-                ui.button(caption, selected = state.group == id) { select(id) }.apply {
+                ui.button("$caption\n${groupSummaryText(id)}", selected = state.group == id) { select(id) }.apply {
                     gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-                    setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8))
+                    setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8))
+                    setLineSpacing(ui.dp(2).toFloat(), 1.05f)
+                    textSize = 14f
                 }
+            navSummaryUpdaters[id] = { action.text = "$caption\n${groupSummaryText(id)}" }
             action.contentDescription = tr("设置分类：", "Settings category: ") + caption
             buttons[id] = action
             nav.addView(action, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(6) })
         }
-        content.addView(
+        fun rebuildSearchResults() {
+            val q = searchQuery.trim().lowercase(java.util.Locale.ROOT)
+            clearSearchBtn.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
+            if (q.isEmpty()) {
+                searchResults.visibility = View.GONE
+                searchResults.removeAllViews()
+                groupHosts.visibility = View.VISIBLE
+                return
+            }
+            searchResults.removeAllViews()
+            searchResults.visibility = View.VISIBLE
+            groupHosts.visibility = View.GONE
+            val fields = cachedFieldsArray
+            if (fields == null) return
+            val groupNameMap = captions.toMap()
+            var hits = 0
+            val card = ui.card(tr("匹配设置项", "Matching settings"))
+            for (i in 0 until fields.length()) {
+                val rule = fields.getJSONObject(i)
+                val path = rule.getJSONArray("path")
+                val parent = parentOf(path) ?: continue
+                val key = path.getString(path.length() - 1)
+                if (key == "localVoiceId" || !parent.has(key)) continue
+                val label = rule.getString(if (english) "labelEn" else "label")
+                val labelAlt = rule.getString(if (english) "label" else "labelEn")
+                val group = rule.optString("group")
+                val groupTitle = groupNameMap[group] ?: group
+                val pathStr = (0 until path.length()).joinToString(".") { path.getString(it) }
+                if (!label.lowercase(java.util.Locale.ROOT).contains(q) &&
+                    !labelAlt.lowercase(java.util.Locale.ROOT).contains(q) &&
+                    !groupTitle.lowercase(java.util.Locale.ROOT).contains(q) &&
+                    !pathStr.lowercase(java.util.Locale.ROOT).contains(q)
+                ) {
+                    continue
+                }
+                hits++
+                val value = parent.get(key)
+                val display =
+                    if (key == "httpProxy") {
+                        maskProxySummary(value.toString())
+                    } else if (rule.optBoolean("secret")) {
+                        if (value.toString().isEmpty()) tr("未设置", "Not set") else "••••••••"
+                    } else {
+                        optionLabel(rule, value)
+                    }
+                val isBool = rule.optString("kind") == "boolean"
+                val badge =
+                    if (!isBool) "" else if (value == true || value.toString() == "true") "on" else "off"
+                val quickToggle: (() -> Unit)? =
+                    if (isBool && !rule.optBoolean("secret")) {
+                        { if (!busy && !closed) quickPatchBoolean(rule, value) }
+                    } else {
+                        null
+                    }
+                card.addView(
+                    ui.settingRow("$groupTitle · $label", display, badge, quickToggle) {
+                        if (!busy && !closed) edit(rule, value)
+                    },
+                )
+            }
+            if (hits == 0) {
+                card.addView(ui.note(tr("没有匹配的设置项；可尝试输入“字号 / 前光 / 代理 / API / 语言”。", "No matching settings. Try font, light, proxy, API, or language.")))
+            }
+            searchResults.addView(card)
+        }
+        refreshSearchResults = { rebuildSearchResults() }
+        searchInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val next = s?.toString() ?: ""
+                if (next != searchQuery) {
+                    searchQuery = next
+                    rebuildSearchResults()
+                    repaint()
+                }
+            }
+        })
+        groupHosts.addView(
             render(extraSections) { id, view ->
                 sections[id] = view
                 view.visibility = if (id == state.group) View.VISIBLE else View.GONE
@@ -895,6 +1335,7 @@ internal class NativeSettingsPanel(
                 }
             },
         )
+        content.addView(groupHosts)
         return layout
     }
 
@@ -1088,10 +1529,12 @@ internal class NativeSettingsPanel(
                 .put("path", path)
                 .put("before", JSONObject().put("present", true).put("value", before))
                 .put("after", JSONObject().put("present", true).put("value", afterValue))
-        perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), {
-            commitSinglePatch(group, path, afterValue)
-        }, {
-            edit(rule, before)
+        perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), { res ->
+            commitSinglePatch(group, path, afterValue, res, "${rule.getString(if (english) "labelEn" else "label")} → ${optionLabel(rule, afterValue)}")
+        }, { code ->
+            handlePatchFailure(group, code) {
+                edit(rule, before)
+            }
         })
     }
 
@@ -1108,10 +1551,12 @@ internal class NativeSettingsPanel(
                 .put("path", path)
                 .put("before", JSONObject().put("present", true).put("value", currentBool))
                 .put("after", JSONObject().put("present", true).put("value", nextBool))
-        perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), {
-            commitSinglePatch(group, path, nextBool)
-        }, {
-            edit(rule, before)
+        perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), { res ->
+            commitSinglePatch(group, path, nextBool, res, "${rule.getString(if (english) "labelEn" else "label")} → ${optionLabel(rule, nextBool)}")
+        }, { code ->
+            handlePatchFailure(group, code) {
+                edit(rule, before)
+            }
         })
     }
 
@@ -1293,12 +1738,16 @@ internal class NativeSettingsPanel(
                         "before",
                         JSONObject().put("present", true).put("value", before),
                     ).put("after", JSONObject().put("present", true).put("value", value))
-            perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), {
+            perform("settingsPatch", JSONObject().put("patches", JSONArray().put(patch)), { res ->
                 alert.dismiss()
-                commitSinglePatch(rule.optString("group"), path, value)
+                commitSinglePatch(rule.optString("group"), path, value, res, "$label → ${optionLabel(rule, value)}")
             }, { code ->
-                error.text =
-                    code
+                if (code == "settings_conflict") {
+                    alert.dismiss()
+                    handlePatchFailure(rule.optString("group"), code)
+                } else {
+                    error.text = code
+                }
             })
         }
     }
@@ -1344,8 +1793,10 @@ internal class NativeSettingsPanel(
                             .put("orderedBookIds", JSONArray())
                             .put("returnedFromReader", false),
                     ),
-                    {
+                    { res ->
                         alert.dismiss()
+                        val raw = res.optString("raw")
+                        if (raw.isNotEmpty()) syncPreferencesFromRaw(raw)
                         changed()
                     },
                     { error.text = it },
@@ -1385,11 +1836,19 @@ internal class NativeSettingsPanel(
                 return@modal
             }
             val nextProvider = providers.getJSONObject(selected).getString("id")
-            perform("selectAiProvider", JSONObject().put("provider", nextProvider), {
+            perform("selectAiProvider", JSONObject().put("provider", nextProvider), { res ->
                 alert.dismiss()
-                preferences.put("aiProvider", nextProvider)
+                val raw = res.optString("raw")
+                if (raw.isNotEmpty()) {
+                    syncPreferencesFromRaw(raw)
+                } else {
+                    preferences.put("aiProvider", nextProvider)
+                    navSummaryUpdaters.values.forEach { it() }
+                }
                 if (groupBuilders.containsKey("ai")) {
                     groupBuilders["ai"]?.invoke()
+                    refreshSearchResults?.invoke()
+                    showSaveConfirmation(tr("已切换 AI 服务商", "AI provider switched"))
                     repaint()
                     onLocalChange()
                 } else {
@@ -1412,8 +1871,10 @@ internal class NativeSettingsPanel(
         form.addView(text(explanation))
         form.addView(error)
         modal(confirmLabel, form, confirmLabel = confirmLabel) { alert ->
-            perform(action, JSONObject().put("confirm", true), {
+            perform(action, JSONObject().put("confirm", true), { res ->
                 alert.dismiss()
+                val raw = res.optString("raw")
+                if (raw.isNotEmpty()) syncPreferencesFromRaw(raw)
                 changed()
             }, {
                 error.text =
@@ -1462,8 +1923,10 @@ internal class NativeSettingsPanel(
                             info.getString("token"),
                         ).put("widthCss", ruler.cssWidth)
                         .put("measuredMm", mm),
-                    {
+                    { res ->
                         alert.dismiss()
+                        val raw = res.optString("raw")
+                        if (raw.isNotEmpty()) syncPreferencesFromRaw(raw)
                         changed()
                     },
                     {
@@ -1552,10 +2015,15 @@ internal class NativeSettingsPanel(
 
     fun canLeave() = !busy
 
-    fun isEditing() = busy || dialog?.isShowing == true || subDialog?.isShowing == true
+    fun isEditing() = busy || dialog?.isShowing == true || subDialog?.isShowing == true || searchField?.hasFocus() == true
 
     fun handleBack(): Boolean {
         if (busy) return true
+        if (searchQuery.isNotEmpty()) {
+            searchField?.setText("")
+            searchField?.clearFocus()
+            return true
+        }
         subDialog?.let {
             it.dismiss()
             subDialog = null
