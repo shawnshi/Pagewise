@@ -113,9 +113,14 @@ internal class NativePagesController(
     private var statusFilter = ""
     private var kindFilter = ""
     private var noteFilter = "all"
+    private var noteColorFilter = ""
+    private var noteSort = "newest"
+    private var noteViewMode = "grouped"
+    private var activeNotesMenuActions: List<Pair<String, () -> Unit>> = emptyList()
     private var exportBusy = false
     private val savedQueries = mutableMapOf<String, String>()
     private val savedNoteFilters = mutableMapOf<String, String>()
+    private val savedNoteColors = mutableMapOf<String, String>()
     private val savedOffsets = mutableMapOf<String, Int>()
     private val savedScrollY = LinkedHashMap<String, Int>()
     private var lastPreferencesRaw = ""
@@ -356,6 +361,18 @@ internal class NativePagesController(
             "AI 推理未成功，请检查 AI 配置后重试。" to "AI inference failed; check AI settings and retry.",
             "AI 未能推断出更多有效著录字段。" to "AI did not infer additional metadata fields.",
             "AI 著录推理完成，已填入表单，核对后点击保存。" to "AI inference populated fields; review and save.",
+            "笔记" to "Notes",
+            "全部色标" to "All colors",
+            "按书分组" to "By book",
+            "时间线" to "Timeline",
+            "最新优先" to "Newest first",
+            "最早优先" to "Oldest first",
+            "清空筛选" to "Reset filters",
+            "复制" to "Copy",
+            "切换色标" to "Change role",
+            "写想法" to "Write thought",
+            "筛选与排序" to "Filter & sort",
+            "全部记录" to "All records",
         )[zh]
             ?: zh
     }
@@ -755,11 +772,13 @@ internal class NativePagesController(
             val prevKey = routeStateKey(this.page, this.params)
             savedQueries[prevKey] = query
             savedNoteFilters[prevKey] = noteFilter
+            savedNoteColors[prevKey] = noteColorFilter
             savedOffsets[prevKey] = offset
             if (mounted) savedScrollY[prevKey] = scroll.scrollY
             val nextKey = routeStateKey(page, params)
             query = savedQueries[nextKey] ?: ""
             noteFilter = savedNoteFilters[nextKey] ?: "all"
+            noteColorFilter = savedNoteColors[nextKey] ?: ""
             offset = savedOffsets[nextKey] ?: 0
             draftPager.reset()
             if (page == "settings") settingsUiState.requested = params.optString("section").takeIf { it.isNotEmpty() }
@@ -1022,6 +1041,7 @@ internal class NativePagesController(
 
     private fun frame() {
         clearSectionScrollListener()
+        activeNotesMenuActions = emptyList()
         shell.removeAllViews()
         body.removeAllViews()
         overlay.setBackgroundColor(background)
@@ -1087,6 +1107,7 @@ internal class NativePagesController(
                 val owner = generation
                 val actions =
                     (if (page in listOf("library", "reading")) libraryPanel?.menuActions().orEmpty() else emptyList()) +
+                        (if (page == "annotations") activeNotesMenuActions else emptyList()) +
                         listOf(label("刷新") to { refresh() }) +
                         listOf(label("核对未保存设置 / 恢复") to ::showSettingsRecovery) +
                         pages.map { (key, title) -> label(title) to { navigate(pathFor(key)) } }
@@ -1178,28 +1199,23 @@ internal class NativePagesController(
             LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(6), 0, dp(10))
-            }
-        val box =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background =
-                    NativeUi.shape(activity, this@NativePagesController.background).apply {
-                        setColor(NativeUi.mutedSurface(this@NativePagesController.background))
-                        setStroke(dp(1), NativeUi.border(this@NativePagesController.background))
+                background = NativeUi.editorialSearchBackground(activity, this@NativePagesController.background)
+                setPadding(dp(2), dp(2), dp(2), dp(4))
+                layoutParams =
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(8)
                     }
-                setPadding(dp(12), dp(2), dp(6), dp(2))
             }
-        box.addView(
+        bar.addView(
             ImageView(activity).apply {
-                setImageDrawable(NativeUi.glyph(activity, "search-library", NativeUi.secondary(this@NativePagesController.background), 18))
+                setImageDrawable(NativeUi.glyph(activity, "search-library", NativeUi.secondary(this@NativePagesController.background), 16))
             },
-            LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) },
+            LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) },
         )
         val edit =
             input(query, hint).apply {
                 background = null
+                textSize = 14.5f
                 setPadding(0, dp(8), 0, dp(8))
                 imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             }
@@ -1221,9 +1237,9 @@ internal class NativePagesController(
                 false
             }
         }
-        box.addView(edit, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(edit, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (query.isNotEmpty()) {
-            box.addView(
+            bar.addView(
                 NativeUi.iconButton(activity, label("清除搜索"), "close", foreground, background) {
                     edit.setText("")
                     query = ""
@@ -1232,14 +1248,8 @@ internal class NativePagesController(
                 },
             )
         }
-        bar.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
         bar.addView(
-            NativeUi.primaryButton(
-                activity,
-                label("搜索"),
-                foreground,
-                background,
-            ) { commit() },
+            noteTextAction(label("搜索"), bold = true) { commit() },
         )
         parent.addView(bar)
     }
@@ -1415,9 +1425,9 @@ internal class NativePagesController(
         owner: Long,
         detail: String?,
     ) {
-        if (disposed || owner != generation || page != "library") return
+        if (disposed || owner != generation || (page != "library" && page != "reading")) return
         val title = pageTitle ?: return
-        val caption = label("藏书")
+        val caption = label(if (page == "reading") "正在阅读" else "藏书")
         val value = if (detail.isNullOrBlank()) caption else "$caption  $detail"
         val styled = android.text.SpannableString(value)
         styled.setSpan(android.text.style.StyleSpan(Typeface.BOLD), 0, caption.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -1435,6 +1445,34 @@ internal class NativePagesController(
                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
         }
+        title.setTypeface(Typeface.SERIF, Typeface.NORMAL)
+        title.fontFeatureSettings = "tnum"
+        title.text = styled
+    }
+
+    private fun updateNotesSummary(
+        owner: Long,
+        caption: String,
+        totalRecords: Int,
+    ) {
+        if (disposed || owner != generation || page != "annotations") return
+        val title = pageTitle ?: return
+        val suffix = "  $totalRecords" + tr(" 条", " items")
+        val value = "$caption$suffix"
+        val styled = android.text.SpannableString(value)
+        styled.setSpan(android.text.style.StyleSpan(Typeface.BOLD), 0, caption.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        styled.setSpan(
+            android.text.style.RelativeSizeSpan(0.7f),
+            caption.length,
+            value.length,
+            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+        styled.setSpan(
+            android.text.style.ForegroundColorSpan(NativeUi.secondary(background)),
+            caption.length,
+            value.length,
+            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
         title.setTypeface(Typeface.SERIF, Typeface.NORMAL)
         title.fontFeatureSettings = "tnum"
         title.text = styled
@@ -1521,6 +1559,9 @@ internal class NativePagesController(
                     val libraryDir = if (rootPref.isEmpty()) activity.dataDir else java.io.File(rootPref)
                     java.io.File(libraryDir, "covers/$id.jpg").path
                 },
+                openBookNotes = { book ->
+                    navigate("/notes?bookId=${Uri.encode(book.getString("id"))}")
+                },
             )
         libraryPanel = panel
         libraryNoticeHost?.addView(panel.notice)
@@ -1570,28 +1611,41 @@ internal class NativePagesController(
         read: (() -> Unit)? = null,
         details: (() -> Unit)? = null,
     ): View {
+        val cardBg =
+            android.graphics.drawable.StateListDrawable().apply {
+                addState(
+                    intArrayOf(android.R.attr.state_focused),
+                    NativeUi.shape(activity, this@NativePagesController.background).apply { setStroke(dp(2), foreground) },
+                )
+                addState(
+                    intArrayOf(android.R.attr.state_selected),
+                    NativeUi.shape(activity, this@NativePagesController.background).apply { setStroke(dp(2), foreground) },
+                )
+                addState(
+                    intArrayOf(android.R.attr.state_pressed),
+                    NativeUi.shape(activity, this@NativePagesController.background, false).apply {
+                        setColor(NativeUi.mutedSurface(this@NativePagesController.background))
+                    },
+                )
+                addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            }
         val card =
             column().apply {
-                setPadding(dp(10), dp(10), dp(10), dp(10))
-                background = NativeUi.bookRowBackground(activity, this@NativePagesController.background, true)
+                setPadding(dp(4), dp(6), dp(4), dp(10))
+                background = cardBg
                 isFocusable = true
                 isSelected = book.optString("id") in libraryState.selected
                 contentDescription = book.optString("title")
             }
         val coverBox =
             FrameLayout(activity).apply {
-                background =
-                    NativeUi.shape(activity, this@NativePagesController.background).apply {
-                        setColor(NativeUi.mutedSurface(this@NativePagesController.background))
-                        setStroke(dp(1), NativeUi.border(this@NativePagesController.background))
-                    }
+                background = NativeUi.hairlineShape(activity, this@NativePagesController.background, true)
                 clipToOutline = true
-                setPadding(dp(3), dp(3), dp(3), dp(3))
             }
         coverBox.addView(
             text(book.optString("title"), 12f, true).apply {
                 gravity = Gravity.CENTER
-                setPadding(dp(6), dp(8), dp(6), dp(8))
+                setPadding(dp(8), dp(10), dp(8), dp(10))
                 maxLines = 4
             },
             FrameLayout.LayoutParams(-1, -1),
@@ -1599,14 +1653,6 @@ internal class NativePagesController(
         val cover = ImageView(activity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         coverBox.addView(cover, FrameLayout.LayoutParams(-1, -1))
         loadCover(cover, book.optString("coverPath"))
-        coverBox.addView(
-            text(book.optString("format").uppercase(), 12f, true).apply {
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.BLACK)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-            },
-            FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(4), dp(4), 0, 0) },
-        )
         val selectionMark =
             if (libraryState.manage) {
                 text(if (card.isSelected) "✓" else "□", 20f, true).apply {
@@ -1671,18 +1717,24 @@ internal class NativePagesController(
             )
         }
         card.addView(
-            text(book.optString("title"), 14f, true).apply {
+            text(book.optString("title"), 14.5f, true).apply {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 setTypeface(Typeface.SERIF, Typeface.BOLD)
+                setLineSpacing(dp(2).toFloat(), 1.2f)
                 setPadding(0, 0, 0, dp(2))
             },
         )
         val author = book.optString("author").takeUnless { it.isBlank() || it == "null" } ?: label("未知作者")
+        val fmt = book.optString("format").takeUnless { it.isBlank() || it == "null" }?.uppercase().orEmpty()
+        val captionParts = mutableListOf(author)
+        if (fmt.isNotEmpty()) captionParts.add(fmt)
+        if (hasProgress && percent > 0) captionParts.add("$percent%")
         card.addView(
-            text(author, 12f).apply {
+            text(captionParts.joinToString(" · "), 12f).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                fontFeatureSettings = "tnum"
                 setTextColor(NativeUi.secondary(this@NativePagesController.background))
                 setPadding(0, 0, 0, dp(2))
             },
@@ -1731,13 +1783,9 @@ internal class NativePagesController(
             }.apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(if (reading) 16 else 4), dp(12), dp(if (reading) 16 else 4), dp(12))
+                setPadding(dp(2), dp(14), dp(2), dp(14))
                 background = NativeUi.bookRowBackground(activity, this@NativePagesController.background, reading)
-                layoutParams =
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin =
-                            if (reading) dp(12) else 0
-                    }
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 isFocusable = true
                 isSelected = book.optString("id") in libraryState.selected
                 contentDescription = label(if (libraryState.manage) "选择" else "书籍详情") + ": " + book.optString("title")
@@ -1758,13 +1806,8 @@ internal class NativePagesController(
         val coverHeight = if (reading) 101 else 78
         val coverBox =
             FrameLayout(activity).apply {
-                background =
-                    NativeUi.shape(activity, this@NativePagesController.background).apply {
-                        setColor(NativeUi.mutedSurface(this@NativePagesController.background))
-                        setStroke(dp(1), NativeUi.border(this@NativePagesController.background))
-                    }
+                background = NativeUi.hairlineShape(activity, this@NativePagesController.background, true)
                 clipToOutline = true
-                setPadding(dp(3), dp(3), dp(3), dp(3))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             }
         coverBox.addView(
@@ -1777,16 +1820,6 @@ internal class NativePagesController(
         )
         val cover = ImageView(activity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         coverBox.addView(cover, FrameLayout.LayoutParams(-1, -1))
-        if (reading) {
-            coverBox.addView(
-                text(book.optString("format").uppercase(), 12f, true).apply {
-                    setTextColor(Color.WHITE)
-                    setBackgroundColor(Color.BLACK)
-                    setPadding(dp(5), dp(1), dp(5), dp(1))
-                },
-                FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(4), dp(4), dp(4), 0) },
-            )
-        }
         val selectionMark =
             if (libraryState.manage) {
                 text(if (row.isSelected) "✓" else "□", 24f, true).apply {
@@ -1819,11 +1852,11 @@ internal class NativePagesController(
         val tagLabels = (0 until minOf(tags.length(), 3)).map { tags.optString(it) }.filter { it.isNotBlank() }
         val heading = NativeBookHeading(activity)
         heading.addView(
-            text(book.optString("title"), if (reading) 16f else 18f, true).apply {
-                maxLines = if (reading) 1 else 2
+            text(book.optString("title"), 17f, true).apply {
+                maxLines = 2
                 setTypeface(Typeface.SERIF, Typeface.BOLD)
-                ellipsize =
-                    TextUtils.TruncateAt.END
+                setLineSpacing(dp(2).toFloat(), 1.18f)
+                ellipsize = TextUtils.TruncateAt.END
             },
         )
         if (!reading || tagLabels.isNotEmpty()) {
@@ -1841,7 +1874,7 @@ internal class NativePagesController(
                 heading.addView(
                     text(
                         secondaryHeading,
-                        if (reading) 12f else 13f,
+                        12f,
                     ).apply {
                         fontFeatureSettings = "tnum"
                         if (reading) maxEms = 14
@@ -1853,41 +1886,47 @@ internal class NativePagesController(
         info.addView(heading)
         val author = book.optString("author").takeUnless { it.isBlank() || it == "null" } ?: label("未知作者")
         val byline =
-            listOf(author, book.optString("publisher"), publicationDate(book.optString("publicationDate")))
-                .filter { it.isNotBlank() && it != "null" }
+            listOf(
+                author,
+                book.optString("publisher"),
+                publicationDate(book.optString("publicationDate")),
+                if (reading) book.optString("format").uppercase() else "",
+            ).filter { it.isNotBlank() && it != "null" }
                 .joinToString(" · ")
-        info.addView(text(byline, 14f).apply { setTextColor(NativeUi.secondary(this@NativePagesController.background)) })
+        info.addView(text(byline, 13.5f).apply { setTextColor(NativeUi.secondary(this@NativePagesController.background)) })
         if (!reading) {
-            info.addView(text(listOf(book.optString("format").uppercase()).plus(tagLabels).joinToString(" · "), 12f))
+            info.addView(
+                text(listOf(book.optString("format").uppercase()).plus(tagLabels).filter { it.isNotBlank() }.joinToString(" · "), 12f).apply {
+                    setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                },
+            )
         }
         if (reading) {
             val metadata = mutableListOf<String>()
-            if (book.optLong("lastReadAt") >
-                0
-            ) {
-                metadata.add(label("上次读过") + ": " + dateTime(book.optLong("lastReadAt")).substringBefore(' '))
-            }
+            metadata.add(if (hasProgress) "$percent%" else label("尚无阅读进度"))
             val seconds = book.optDouble("readingSeconds", Double.NaN)
-            if (!book.isNull("readingSeconds") && seconds.isFinite() && seconds >= 0) {
+            if (!book.isNull("readingSeconds") && seconds.isFinite() && seconds > 0) {
                 val elapsed =
-                    if (seconds > 0 && seconds < 60) {
+                    if (seconds < 60) {
                         if (preferences.optString("language") == "en") "less than 1 min" else "不足1 min"
                     } else {
                         duration(seconds)
                     }
-                metadata.add(label("累计") + ": " + elapsed)
+                metadata.add(elapsed)
             }
-            metadata.add(if (hasProgress) label("阅读进度") + ": $percent%" else label("尚无阅读进度"))
+            if (book.optLong("lastReadAt") > 0) {
+                metadata.add(dateTime(book.optLong("lastReadAt")).substringBefore(' '))
+            }
             val progressLine =
                 LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, dp(2), 0, dp(2))
+                    setPadding(0, dp(4), 0, dp(2))
                 }
             if (hasProgress) {
                 progressLine.addView(
-                    NativeUi.foreEdgeProgressBar(activity, percent, foreground, background, 84).apply {
-                        (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+                    NativeUi.foreEdgeProgressBar(activity, percent, foreground, background, 92).apply {
+                        (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(10)
                     },
                 )
             }
@@ -1918,7 +1957,7 @@ internal class NativePagesController(
         val readable = !book.has("supported") || book.optBoolean("supported")
         if (readable) {
             tools.addView(
-                NativeUi.primaryButton(
+                NativeUi.outlinedActionButton(
                     activity,
                     label(
                         if (problem.isNotEmpty()) {
@@ -1934,6 +1973,13 @@ internal class NativePagesController(
                     foreground,
                     background,
                 ) { bookPrimary(book) { if (read != null) read() else openReader(book) } },
+            )
+        }
+        if (reading) {
+            tools.addView(
+                noteTextAction(label("笔记"), bold = false) {
+                    navigate("/notes?bookId=${Uri.encode(book.getString("id"))}")
+                },
             )
         }
         tools.visibility = if (libraryState.manage) View.GONE else View.VISIBLE
@@ -2926,8 +2972,10 @@ internal class NativePagesController(
                 JSONObject()
                     .put("query", query)
                     .put("filter", noteFilter)
+                    .put("sort", noteSort)
                     .put("offset", pageOffset)
                     .put("limit", 100)
+            if (noteColorFilter.isNotEmpty()) payload.put("color", noteColorFilter)
             if (bookId.isNotEmpty()) payload.put("bookId", bookId)
             call("library.annotations", payload) { response ->
                 if (generation != epoch) {
@@ -3436,39 +3484,267 @@ internal class NativePagesController(
             else -> label("重点")
         }
 
+    private fun copyNoteToClipboard(note: JSONObject) {
+        val parts = mutableListOf<String>()
+        val title = note.optString("bookTitle").takeIf { it.isNotBlank() && it != "null" }
+        val quote = note.optString("text").takeIf { it.isNotBlank() && it != "null" }
+        val thought = note.optString("note").takeIf { !note.isNull("note") && it.isNotBlank() && it != "null" }
+        if (quote != null) parts.add("“$quote”")
+        if (thought != null) parts.add(label("想法") + ": $thought")
+        if (title != null) parts.add("—— $title")
+        val content = parts.joinToString("\n").ifBlank { label("书签") }
+        val cm = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Pagewise Note", content))
+        android.widget.Toast.makeText(activity, label("已复制到剪贴板"), android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun noteTextAction(
+        caption: String,
+        bold: Boolean = false,
+        onClick: () -> Unit,
+    ): TextView =
+        TextView(activity).apply {
+            text = caption
+            textSize = 13f
+            if (bold) setTypeface(null, Typeface.BOLD)
+            setTextColor(
+                if (bold) {
+                    this@NativePagesController.foreground
+                } else {
+                    NativeUi.secondary(this@NativePagesController.background)
+                },
+            )
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            minHeight = dp(42)
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            val pressed =
+                GradientDrawable().apply {
+                    setColor(NativeUi.mutedSurface(this@NativePagesController.background))
+                    cornerRadius = 0f
+                }
+            this.background =
+                android.graphics.drawable.StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_pressed), pressed)
+                    addState(intArrayOf(android.R.attr.state_focused), NativeUi.hairlineShape(activity, this@NativePagesController.background, true))
+                    addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+                }
+            setOnClickListener { onClick() }
+        }
+
+    private fun openNotesFilterDialog() {
+        val owner = generation
+        var draftColor = noteColorFilter
+        var draftSort = noteSort
+        val form = column()
+        val colorButtons = linkedMapOf<String, Button>()
+        val sortButtons = linkedMapOf<String, Button>()
+
+        fun syncStyles() {
+            colorButtons.forEach { (k, b) ->
+                NativeUi.styleTab(b, draftColor == k, this@NativePagesController.foreground, this@NativePagesController.background)
+            }
+            sortButtons.forEach { (k, b) ->
+                NativeUi.styleTab(b, draftSort == k, this@NativePagesController.foreground, this@NativePagesController.background)
+            }
+        }
+
+        form.addView(
+            text(label("切换色标"), 13f, true).apply {
+                setTextColor(NativeUi.secondary(this@NativePagesController.background))
+            },
+        )
+        val colorRow = NativeActionFlow(activity)
+        listOf("" to "全部色标", "yellow" to "重点", "green" to "核心", "blue" to "概念", "red" to "存疑").forEach { (key, title) ->
+            val btn =
+                button(title) {
+                    draftColor = key
+                    syncStyles()
+                }
+            colorButtons[key] = btn
+            colorRow.addView(btn)
+        }
+        form.addView(colorRow)
+
+        form.addView(
+            text(label("排序"), 13f, true).apply {
+                setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                setPadding(dp(4), dp(12), dp(4), dp(4))
+            },
+        )
+        val sortRow = NativeActionFlow(activity)
+        listOf("newest" to "最新优先", "oldest" to "最早优先").forEach { (key, title) ->
+            val btn =
+                button(title) {
+                    draftSort = key
+                    syncStyles()
+                }
+            sortButtons[key] = btn
+            sortRow.addView(btn)
+        }
+        form.addView(sortRow)
+        syncStyles()
+        dialog("筛选与排序", form) {
+            if (!disposed && owner == generation) {
+                noteColorFilter = draftColor
+                noteSort = draftSort
+                offset = 0
+                currentDialog?.dismiss()
+                refresh()
+            }
+        }
+    }
+
     private fun notes() {
         val owner = generation
         val bookId = params.optString("bookId")
         if (bookId.isNotEmpty()) {
-            body.addView(
+            val scopeBar =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, 0, 0, dp(4))
+                }
+            scopeBar.addView(
                 NativeUi.iconTextButton(activity, label("全部笔记"), "back", foreground, background) {
                     navigate("/notes")
                 },
             )
+            scopeBar.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
+            scopeBar.addView(
+                noteTextAction(label("继续阅读"), bold = true) {
+                    call("library.book", JSONObject().put("id", bookId)) {
+                        if (!disposed && owner == generation) openReader(it.getJSONObject("book"))
+                    }
+                },
+            )
+            scopeBar.addView(
+                noteTextAction(label("书籍详情")) {
+                    navigate("/book/${Uri.encode(bookId)}")
+                },
+            )
+            body.addView(scopeBar)
         }
-        val filterRow = NativeActionFlow(activity)
+
+        val stripRow =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
         listOf("all" to "全部", "thoughts" to "想法", "highlights" to "标注", "bookmarks" to "书签").forEach { (id, title) ->
-            filterRow.addView(
+            stripRow.addView(
                 button(title) {
                     noteFilter = id
+                    if (id == "bookmarks") noteColorFilter = ""
                     offset = 0
                     refresh()
                 }.apply {
-                    NativeUi.styleTab(
+                    NativeUi.styleEditorialTab(
                         this,
                         noteFilter == id,
                         this@NativePagesController.foreground,
                         this@NativePagesController.background,
                     )
+                    textSize = 14.5f
                 },
+                LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) },
             )
         }
-        body.addView(filterRow)
+        stripRow.addView(NativeUi.railSeparator(activity, background, heightDp = 18))
+        val filterCustom = noteColorFilter.isNotEmpty() || noteSort != "newest"
+        val filterSummaryParts = mutableListOf<String>()
+        if (noteColorFilter.isNotEmpty()) filterSummaryParts.add(highlightRoleLabel(noteColorFilter))
+        if (noteSort == "oldest") filterSummaryParts.add(label("最早优先"))
+        val filterCaption = if (filterSummaryParts.isEmpty()) label("筛选") + " ▾" else filterSummaryParts.joinToString("·")
+        stripRow.addView(
+            NativeUi.button(activity, filterCaption, foreground, background) {
+                openNotesFilterDialog()
+            }.apply {
+                NativeUi.styleEditorialRailItem(this, filterCustom, this@NativePagesController.foreground, this@NativePagesController.background)
+                textSize = 13.5f
+            },
+            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) },
+        )
+        if (bookId.isEmpty()) {
+            stripRow.addView(
+                button(if (noteViewMode == "timeline") "按书分组" else "时间线") {
+                    noteViewMode = if (noteViewMode == "timeline") "grouped" else "timeline"
+                    refresh()
+                }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, this@NativePagesController.foreground, this@NativePagesController.background)
+                    textSize = 13.5f
+                },
+                LinearLayout.LayoutParams(-2, -2),
+            )
+        }
+        val notesStripHost =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = NativeUi.bottomRuleBackground(activity, this@NativePagesController.background, NativeUi.divider(this@NativePagesController.background), 1)
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }
+            }
+        notesStripHost.addView(
+            NativeUi.configureEinkHorizontalScroll(
+                HorizontalScrollView(activity).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(stripRow)
+                },
+            ),
+        )
+        body.addView(notesStripHost)
+
         search(hint = "搜索选区原文、想法或书名")
+
+        val hasActiveFilters = query.isNotBlank() || noteFilter != "all" || noteColorFilter.isNotEmpty() || noteSort != "newest"
+        if (hasActiveFilters) {
+            val activeParts = mutableListOf<String>()
+            if (noteFilter != "all") {
+                activeParts.add(
+                    label(
+                        when (noteFilter) {
+                            "thoughts" -> "想法"
+                            "highlights" -> "标注"
+                            else -> "书签"
+                        },
+                    ),
+                )
+            }
+            if (noteColorFilter.isNotEmpty()) activeParts.add(highlightRoleLabel(noteColorFilter))
+            if (noteSort == "oldest") activeParts.add(label("最早优先"))
+            if (query.isNotBlank()) activeParts.add("“${query.trim().take(16)}”")
+            val activeStrip =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(2), 0, dp(2), dp(6))
+                }
+            activeStrip.addView(
+                text(label("筛选") + ": " + activeParts.joinToString(" · "), 12.5f).apply {
+                    setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                },
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
+            activeStrip.addView(
+                noteTextAction(label("清空筛选") + " ×", bold = true) {
+                    query = ""
+                    noteFilter = "all"
+                    noteColorFilter = ""
+                    noteSort = "newest"
+                    offset = 0
+                    refresh()
+                },
+            )
+            body.addView(activeStrip)
+        }
+
         val exportProgressView =
             text("", 13f).apply {
                 setTextColor(NativeUi.secondary(this@NativePagesController.background))
                 fontFeatureSettings = "tnum"
+                visibility = View.GONE
             }
         body.addView(exportProgressView)
         val notesHost = column()
@@ -3480,39 +3756,43 @@ internal class NativePagesController(
             JSONObject()
                 .put("query", query)
                 .put("filter", noteFilter)
+                .put("sort", noteSort)
                 .put("offset", offset)
                 .put("limit", PAGE_SIZE)
+        if (noteColorFilter.isNotEmpty()) payload.put("color", noteColorFilter)
         if (bookId.isNotEmpty()) payload.put("bookId", bookId)
         call("library.annotations", payload) { response ->
             val items = response.getJSONArray("items")
-            if (items.length() > 0) {
-                actions(
-                    notesHost,
+            val totalRecords = response.getInt("total")
+            val resolvedBookTitle =
+                if (bookId.isNotEmpty() && items.length() > 0) {
+                    items.getJSONObject(0).optString("bookTitle", label("全部笔记"))
+                } else {
+                    label("全部笔记")
+                }
+            updateNotesSummary(owner, resolvedBookTitle, totalRecords)
+            activeNotesMenuActions =
+                if (items.length() > 0) {
                     listOf(
-                        "导出读书笔记" to { collectAnnotationsForExport(bookId, exportProgressView) { allItems -> exportNotesMarkdownDialog(bookId, allItems) } },
-                        "跨书对比预览" to { collectAnnotationsForExport(bookId, exportProgressView) { allItems -> showCrossBookMatrixDialog(allItems) } },
-                    ),
-                )
-            }
+                        label("导出读书笔记") to {
+                            exportProgressView.visibility = View.VISIBLE
+                            collectAnnotationsForExport(bookId, exportProgressView) { allItems -> exportNotesMarkdownDialog(bookId, allItems) }
+                        },
+                        label("跨书对比预览") to {
+                            exportProgressView.visibility = View.VISIBLE
+                            collectAnnotationsForExport(bookId, exportProgressView) { allItems -> showCrossBookMatrixDialog(allItems) }
+                        },
+                    )
+                } else {
+                    emptyList()
+                }
             if (items.length() == 0) {
-                val unfiltered = query.isBlank() && noteFilter == "all"
+                val unfiltered = query.isBlank() && noteFilter == "all" && noteColorFilter.isEmpty()
                 val empty =
-                    NativeUi.card(activity, background, 20).apply {
-                        val outer =
-                            GradientDrawable().apply {
-                                setColor(NativeUi.surface(this@NativePagesController.background))
-                                setStroke(dp(2), NativeUi.border(this@NativePagesController.background))
-                            }
-                        val inner =
-                            GradientDrawable().apply {
-                                setColor(NativeUi.surface(this@NativePagesController.background))
-                                setStroke(dp(1), NativeUi.divider(this@NativePagesController.background))
-                            }
-                        val inset = dp(3)
-                        this.background =
-                            android.graphics.drawable.LayerDrawable(arrayOf(outer, inner)).apply {
-                                setLayerInset(1, inset, inset, inset, inset)
-                            }
+                    column().apply {
+                        background = NativeUi.hairlineShape(activity, this@NativePagesController.background, true)
+                        setPadding(dp(20), dp(20), dp(20), dp(20))
+                        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(12) }
                     }
                 empty.addView(
                     TextView(activity).apply {
@@ -3552,17 +3832,26 @@ internal class NativePagesController(
                         NativeUi.primaryButton(activity, label("前往藏书"), foreground, background) { navigate("/library") },
                         LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
                     )
+                } else {
+                    empty.addView(
+                        NativeUi.primaryButton(activity, label("清空筛选"), foreground, background) {
+                            query = ""
+                            noteFilter = "all"
+                            noteColorFilter = ""
+                            noteSort = "newest"
+                            offset = 0
+                            refresh()
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    )
                 }
                 notesHost.addView(empty)
                 notesHost.addView(NativeUi.colophonTailpiece(activity, "ANNOTATIONS LEDGER · NO DATA", background))
             }
             val batchContainer = column()
-            if (bookId.isNotEmpty()) {
-                if (items.length() > 0) pageTitle?.text = items.getJSONObject(0).optString("bookTitle", label("全部笔记"))
+            if (bookId.isNotEmpty() || noteViewMode == "timeline") {
                 for (i in 0 until items.length()) noteRow(items.getJSONObject(i), batchContainer)
             } else {
-                // Native backend pages annotation records, not all books. Never present a page-local count as a global count.
-                if (items.length() > 0) batchContainer.addView(text(label("本页按书籍分组，点击查看该书全部记录"), 12f))
                 val groups = linkedMapOf<String, MutableList<JSONObject>>()
                 for (i in 0 until items.length()) {
                     val note = items.getJSONObject(i)
@@ -3573,26 +3862,45 @@ internal class NativePagesController(
                         records.forEach { noteRow(it, batchContainer) }
                         continue
                     }
-                    val card = NativeUi.card(activity, background, 16)
-                    card.addView(
-                        text(records[0].optString("bookTitle", label("已移除的书籍")), 17f, true).apply {
-                            setTypeface(Typeface.SERIF, Typeface.BOLD)
-                        },
-                    )
+                    val card =
+                        column().apply {
+                            background = NativeUi.bookRowBackground(activity, this@NativePagesController.background, false)
+                            setPadding(dp(2), dp(16), dp(2), dp(14))
+                            layoutParams = LinearLayout.LayoutParams(-1, -2)
+                        }
                     val highlightCount = records.count { it.optString("kind") != "bookmark" }
                     val thoughtCount = records.count { !it.isNull("note") && it.optString("note").isNotEmpty() }
                     val bookmarkCount = records.count { it.optString("kind") == "bookmark" }
-                    card.addView(
-                        text(
-                            label("本页") + ": " + label("标注") + " $highlightCount · " + label("想法") + " $thoughtCount · " + label("书签") +
-                                " $bookmarkCount",
-                            13f,
-                        ).apply {
-                            typeface = NativeUi.monoTypeface(false)
-                            fontFeatureSettings = "tnum"
-                            setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                    val statParts = mutableListOf<String>()
+                    if (highlightCount > 0) statParts.add("$highlightCount " + label("标注"))
+                    if (thoughtCount > 0) statParts.add("$thoughtCount " + label("想法"))
+                    if (bookmarkCount > 0) statParts.add("$bookmarkCount " + label("书签"))
+
+                    val header =
+                        LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(0, 0, 0, dp(4))
+                        }
+                    header.addView(
+                        text(records[0].optString("bookTitle", label("已移除的书籍")), 18f, true).apply {
+                            setTypeface(Typeface.SERIF, Typeface.BOLD)
+                            setPadding(0, 0, dp(8), 0)
                         },
+                        LinearLayout.LayoutParams(0, -2, 1f),
                     )
+                    if (statParts.isNotEmpty()) {
+                        header.addView(
+                            text(statParts.joinToString(" · "), 12f).apply {
+                                typeface = NativeUi.monoTypeface(false)
+                                fontFeatureSettings = "tnum"
+                                setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                                setPadding(0, 0, 0, 0)
+                            },
+                        )
+                    }
+                    card.addView(header)
+
                     records.take(2).forEach { preview ->
                         val previewQuote =
                             preview.optString("text").takeIf { it.isNotBlank() && it != "null" }
@@ -3601,19 +3909,19 @@ internal class NativePagesController(
                             val quoteBox =
                                 LinearLayout(activity).apply {
                                     orientation = LinearLayout.HORIZONTAL
-                                    setBackgroundColor(NativeUi.mutedSurface(this@NativePagesController.background))
-                                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
+                                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
                                 }
                             quoteBox.addView(
                                 View(activity).apply { setBackgroundColor(this@NativePagesController.foreground) },
                                 LinearLayout.LayoutParams(dp(3), -1),
                             )
                             quoteBox.addView(
-                                text("“$previewQuote”", 14f).apply {
-                                    maxLines = 2
+                                text("“$previewQuote”", 15.5f).apply {
+                                    maxLines = 3
                                     ellipsize = TextUtils.TruncateAt.END
                                     setTypeface(Typeface.SERIF, Typeface.NORMAL)
-                                    setPadding(dp(10), dp(6), dp(8), dp(6))
+                                    setLineSpacing(dp(3).toFloat(), 1.32f)
+                                    setPadding(dp(14), dp(2), dp(4), dp(2))
                                 },
                                 LinearLayout.LayoutParams(0, -2, 1f),
                             )
@@ -3633,12 +3941,13 @@ internal class NativePagesController(
                             typeface = NativeUi.monoTypeface(false)
                             fontFeatureSettings = "tnum"
                             setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                            setPadding(0, 0, 0, 0)
                         },
                         LinearLayout.LayoutParams(0, -2, 1f),
                     )
                     if (latestJumpNote != null) {
                         footer.addView(
-                            NativeUi.subtleButton(activity, label("回到原文"), foreground, background) {
+                            noteTextAction(label("原文")) {
                                 if (latestJumpNote.optString("readerJumpUrl").isNotEmpty()) {
                                     navigate(latestJumpNote.getString("readerJumpUrl"))
                                 } else {
@@ -3651,30 +3960,21 @@ internal class NativePagesController(
                                         }
                                     }
                                 }
-                            }.apply {
-                                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
                             },
                         )
                     }
                     footer.addView(
-                        NativeUi.iconTextButton(activity, label("查看记录"), "next", foreground, background, open).apply {
-                            layoutParams = LinearLayout.LayoutParams(-2, -2)
-                        },
+                        noteTextAction(label("全部记录") + " ›", bold = true, onClick = open),
                     )
                     card.addView(footer)
                     card.isFocusable = true
-                    card.contentDescription = records[0].optString("bookTitle") + ", " + label("查看记录")
+                    card.contentDescription = records[0].optString("bookTitle") + ", " + label("全部记录")
                     card.setOnClickListener { open() }
                     batchContainer.addView(card)
                 }
             }
             if (batchContainer.childCount > 0) notesHost.addView(batchContainer)
-            notesHost.addView(
-                text(label("标注记录总数") + ": " + response.getInt("total"), 12f).apply {
-                    fontFeatureSettings = "tnum"
-                },
-            )
-            if (response.getInt("total") > PAGE_SIZE || offset > 0) pageControls(response.getInt("total"), items.length(), target = notesHost)
+            if (totalRecords > PAGE_SIZE || offset > 0) pageControls(totalRecords, items.length(), target = notesHost)
         }
     }
 
@@ -3684,112 +3984,181 @@ internal class NativePagesController(
     ) {
         val card =
             column().apply {
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                background = NativeUi.shape(activity, this@NativePagesController.background)
-                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
+                background = NativeUi.bottomRuleBackground(activity, this@NativePagesController.background, NativeUi.divider(this@NativePagesController.background), 1)
+                setPadding(dp(2), dp(16), dp(2), dp(12))
+                layoutParams = LinearLayout.LayoutParams(-1, -2)
             }
-        val header = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(
-            ImageView(activity).apply {
-                setImageDrawable(
-                    NativeUi.glyph(
-                        activity,
-                        if (note.optString("kind") ==
-                            "bookmark"
-                        ) {
-                            "bookmark"
-                        } else {
-                            "annotations"
-                        },
-                        this@NativePagesController.foreground,
-                    ),
-                )
-                importantForAccessibility =
-                    View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            },
-            LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) },
-        )
-        header.addView(
-            text(
-                label(
-                    if (note.optString("kind") ==
-                        "bookmark"
-                    ) {
-                        "书签"
-                    } else {
-                        "标注"
-                    },
-                ),
-                13f,
-                true,
-            ),
-            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) },
-        )
-        if (note.optString("kind") != "bookmark") {
-            header.addView(
-                NativeUi.pillBadge(activity, highlightRoleLabel(note.optString("color")), foreground, background),
-                LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) },
-            )
+        val isBookmark = note.optString("kind") == "bookmark"
+        val roleOptions = listOf("yellow" to "重点", "green" to "核心", "blue" to "概念", "red" to "存疑")
+        val curColor = note.optString("color", "yellow").lowercase(Locale.ROOT).let { if (it == "pink") "red" else it }
+
+        fun openRoleChooser() {
+            val selectedIdx = roleOptions.indexOfFirst { it.first == curColor }
+            choose("切换色标", roleOptions.map { label(it.second) }, selectedIdx) { chosenIdx ->
+                val nextColor = roleOptions[chosenIdx].first
+                if (nextColor != curColor) {
+                    val patchObj =
+                        JSONObject()
+                            .put("id", note.getString("id"))
+                            .put("before", note)
+                            .put("patch", JSONObject().put("color", nextColor))
+                    call("library.annotationPatch", patchObj) { refresh() }
+                }
+            }
         }
-        header.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
+
+        val header = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        val inAllNotes = params.optString("bookId").isEmpty()
+        if (inAllNotes) {
+            val titleText = note.optString("bookTitle", label("已移除的书籍"))
+            val noteBookId = note.optString("bookId")
+            header.addView(
+                text(titleText, 15.5f, true).apply {
+                    setTypeface(Typeface.SERIF, Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(2), dp(6), dp(2))
+                    if (noteBookId.isNotEmpty()) {
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener { navigate("/notes?bookId=${Uri.encode(noteBookId)}") }
+                    }
+                },
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
+            if (!isBookmark) {
+                header.addView(
+                    noteTextAction("· ${highlightRoleLabel(curColor)} ▾") { openRoleChooser() }.apply {
+                        contentDescription = label("切换色标")
+                        textSize = 12.5f
+                    },
+                )
+            } else {
+                header.addView(
+                    text("· " + label("书签"), 12.5f).apply {
+                        setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                        setPadding(dp(4), 0, dp(4), 0)
+                    },
+                )
+            }
+        } else {
+            if (!isBookmark) {
+                header.addView(
+                    noteTextAction(highlightRoleLabel(curColor) + " ▾") { openRoleChooser() }.apply {
+                        contentDescription = label("切换色标")
+                        textSize = 12.5f
+                        setPadding(0, dp(2), dp(8), dp(2))
+                    },
+                )
+            } else {
+                header.addView(
+                    text(label("书签"), 12.5f, true).apply {
+                        setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                        setPadding(0, 0, dp(8), 0)
+                    },
+                )
+            }
+            header.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
+        }
         header.addView(
-            text(dateTime(note.optLong("createdAt")), 12f).apply {
+            text(dateTime(note.optLong("createdAt")), 11.5f).apply {
                 typeface = NativeUi.monoTypeface(false)
                 fontFeatureSettings = "tnum"
                 setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                setPadding(dp(8), 0, 0, 0)
             },
         )
         card.addView(header)
-        if (params.optString("bookId").isEmpty()) card.addView(text(note.optString("bookTitle", label("已移除的书籍")), 15f, true))
         if (note.optString("text").isNotEmpty()) {
-            val quote = LinearLayout(activity).apply { setBackgroundColor(NativeUi.mutedSurface(this@NativePagesController.background)) }
+            val quote =
+                LinearLayout(activity).apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+                }
             quote.addView(
                 View(activity).apply { setBackgroundColor(this@NativePagesController.foreground) },
                 LinearLayout.LayoutParams(dp(3), -1),
             )
             quote.addView(
-                text("“${note.optString("text")}”", 15f).apply {
-                    setPadding(dp(12), dp(8), dp(8), dp(8))
+                text("“${note.optString("text")}”", 16.5f).apply {
+                    setTypeface(Typeface.SERIF, Typeface.NORMAL)
+                    setLineSpacing(dp(3).toFloat(), 1.38f)
+                    setPadding(dp(14), dp(2), dp(4), dp(2))
                     setTextIsSelectable(true)
                 },
                 LinearLayout.LayoutParams(0, -2, 1f),
             )
             card.addView(quote)
         }
-        if (!note.isNull("note") &&
-            note.optString("note").isNotEmpty()
-        ) {
-            card.addView(text(label("想法") + ": " + note.getString("note"), 14f).apply { setTextIsSelectable(true) })
-        } else if (note.optString("kind") != "bookmark") {
-            card.addView(button("添加想法") { editNote(note) })
+        val hasThought = !note.isNull("note") && note.optString("note").isNotEmpty()
+        if (hasThought) {
+            val thoughtBox =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams =
+                        LinearLayout.LayoutParams(-1, -2).apply {
+                            marginStart = dp(14)
+                            topMargin = dp(10)
+                        }
+                }
+            thoughtBox.addView(
+                View(activity).apply { setBackgroundColor(NativeUi.divider(this@NativePagesController.background)) },
+                LinearLayout.LayoutParams(dp(1), -1),
+            )
+            thoughtBox.addView(
+                text(label("想法") + "：" + note.getString("note"), 14.5f).apply {
+                    setLineSpacing(dp(2).toFloat(), 1.32f)
+                    setTextIsSelectable(true)
+                    setPadding(dp(10), dp(2), dp(4), dp(2))
+                },
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
+            card.addView(thoughtBox)
         }
-        actions(
-            card,
-            listOf(
-                "回到原文" to {
-                    if (note.optBoolean("sourceMissing")) {
-                        showError("book_missing")
-                    } else if (note.optString("readerJumpUrl").isNotEmpty()) {
-                        navigate(note.getString("readerJumpUrl"))
-                    } else {
-                        call(
-                            "library.book",
-                            JSONObject().put("id", note.getString("bookId")),
-                        ) { openReader(it.getJSONObject("book"), note.optString("cfi")) }
-                    }
-                },
-                "编辑" to { editNote(note) },
-                "删除" to {
-                    confirm(
-                        "删除",
-                        tr("仅删除这条笔记/标注，不修改原书内容。", "Remove this note or highlight only? Book content remains unchanged."),
-                    ) {
-                        call("library.annotationRemove", JSONObject().put("id", note.getString("id")).put("before", note)) { refresh() }
-                    }
-                },
-            ),
+        val footerBar =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, 0)
+            }
+        footerBar.addView(
+            noteTextAction(label("回到原文"), bold = true) {
+                if (note.optBoolean("sourceMissing")) {
+                    showError("book_missing")
+                } else if (note.optString("readerJumpUrl").isNotEmpty()) {
+                    navigate(note.getString("readerJumpUrl"))
+                } else {
+                    call(
+                        "library.book",
+                        JSONObject().put("id", note.getString("bookId")),
+                    ) { openReader(it.getJSONObject("book"), note.optString("cfi")) }
+                }
+            },
         )
-        card.addView(line())
+        footerBar.addView(
+            noteTextAction(label(if (hasThought || isBookmark) "编辑" else "写想法")) { editNote(note) },
+        )
+        footerBar.addView(
+            noteTextAction(label("复制")) { copyNoteToClipboard(note) },
+        )
+        footerBar.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
+        footerBar.addView(
+            noteTextAction(label("更多操作") + " ▾") {
+                val menuItems = mutableListOf<Pair<String, () -> Unit>>()
+                if (!isBookmark) menuItems.add(label("切换色标") to { openRoleChooser() })
+                menuItems.add(
+                    label("删除") to {
+                        confirm(
+                            "删除",
+                            tr("仅删除这条笔记/标注，不修改原书内容。", "Remove this note or highlight only? Book content remains unchanged."),
+                        ) {
+                            call("library.annotationRemove", JSONObject().put("id", note.getString("id")).put("before", note)) { refresh() }
+                        }
+                    },
+                )
+                choose("更多操作", menuItems.map { it.first }) { idx -> menuItems[idx].second() }
+            },
+        )
+        card.addView(footerBar)
         target.addView(card)
     }
 
@@ -4059,7 +4428,7 @@ internal class NativePagesController(
                 val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
                 val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
                 "v${info.versionName} ($code)"
-            }.getOrDefault("v2.8.3")
+            }.getOrDefault("v2.8.4")
         about.addView(
             text("Pagewise · Android · $pkgVersion", 16f, true).apply {
                 fontFeatureSettings = "tnum"

@@ -35,13 +35,13 @@ function sessionPatch(value: unknown): Partial<LibrarySessionState> {
   }
   return p as Partial<LibrarySessionState>
 }
-function options(s: LibrarySessionState, reading: boolean): LibraryQueryOptions {
+function options(s: LibrarySessionState, _reading: boolean): LibraryQueryOptions {
   return { search: s.keyword, tags: s.tagFilter, tagMode: s.tagMode, category: s.categoryFilter || undefined,
     classificationStatus: s.classificationStatusFilter || undefined, audience: s.audienceFilter || undefined, textbook: s.textbookFilter, ancientText: s.ancientTextFilter,
     workCountry: s.workCountryFilter || undefined, workPeriod: s.workPeriodFilter || undefined,
     formats: s.formatFilter ? [s.formatFilter] : [], languages: s.languageFilter ? [s.languageFilter] : [], statuses: s.statusFilter ? [s.statusFilter] : undefined,
-    availability: s.availabilityFilter, sortBy: reading ? 'lastRead' : s.sortBy === 'recent' ? 'lastRead' : s.sortBy === 'added' ? 'addedAt' : s.sortBy === 'published' ? 'publicationDate' : s.sortBy,
-    pinnedFirst: !reading, page: s.page, pageSize: s.pageSize }
+    availability: s.availabilityFilter, sortBy: s.sortBy === 'recent' ? 'lastRead' : s.sortBy === 'added' ? 'addedAt' : s.sortBy === 'published' ? 'publicationDate' : s.sortBy,
+    pinnedFirst: !_reading, page: s.page, pageSize: s.pageSize }
 }
 export function createNativeLibraryActions(injected: Partial<Dependencies> = {}): Record<string, NativeManagementHandler> {
   const deps = { ...defaults, ...injected }, selections = new Map<string, { ids: string[]; expires: number }>()
@@ -83,7 +83,11 @@ export function createNativeLibraryActions(injected: Partial<Dependencies> = {})
       }
       const opt = options(state, reading)
       // Keep the original ReadingView ordering (lastReadAt ?? addedAt); Library keeps its existing pinned/sort/session policy.
-      const ordered = reading ? [...base].sort((a, b) => tab === 'recent' ? (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0) : (b.lastReadAt ?? b.addedAt) - (a.lastReadAt ?? a.addedAt)).map(b => b.id) : state.orderedBookIds
+      const ordered = reading
+        ? (state.sortBy === 'recent'
+            ? [...base].sort((a, b) => tab === 'recent' ? (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0) : (b.lastReadAt ?? b.addedAt) - (a.lastReadAt ?? a.addedAt)).map(b => b.id)
+            : [])
+        : state.orderedBookIds
       const full = queryLibrarySession(base, { ...opt, page: 1, pageSize: Math.max(1, base.length) }, ordered)
       if (p.restore === true && state.lastViewedBookId) { const index = full.items.findIndex(b => b.id === state.lastViewedBookId); if (index >= 0) state.page = Math.floor(index / state.pageSize) + 1 }
       const pageSize = Math.max(1, Math.trunc(state.pageSize))

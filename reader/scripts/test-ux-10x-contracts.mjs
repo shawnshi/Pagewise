@@ -184,3 +184,144 @@ test('Phase D (Settings & Stats 10x + Recovery Fix): eliminate conflict/nav dead
     }
   }
 })
+
+test('Phase E (Library, Reading & All Notes 10x UX): sort/color filters, reading workbench, note quick actions & contracts', () => {
+  const actionsTs = read('src/services/nativeLibraryActions.ts')
+  assert.ok(actionsTs.includes("state.sortBy === 'recent'"), 'nativeLibraryActions.ts must keep recent reading order by default while enabling canonical reading sorts')
+  assert.ok(actionsTs.includes('pinnedFirst: !_reading'), 'nativeLibraryActions.ts must map canonical sorts uniformly')
+
+  const repoKt = read('src-tauri/android/NativeLibraryRepository.kt')
+  assert.ok(repoKt.includes('setOf("query", "bookId", "offset", "limit", "filter", "color", "sort")'), 'NativeLibraryRepository.kt must allowlist color and sort on annotations')
+  assert.ok(repoKt.includes('if (sort == "oldest") " ORDER BY a.created_at ASC,a.id"'), 'NativeLibraryRepository.kt must support oldest/newest sort')
+
+  const libKt = read('src-tauri/android/NativeLibraryPanel.kt')
+  for (const token of [
+    'var readingViewMode = "list"',
+    'private val openBookNotes: ((JSONObject) -> Unit)? = null',
+    'private fun buildTopPagerBar(',
+    'private fun buildResumeCard(',
+    'totalPageCount > 1',
+    'private fun sortShortLabel(',
+    'private fun activeAdvancedFilterCount(',
+    'toggleManage()',
+    'userAction("importBooks")',
+  ]) {
+    assert.ok(libKt.includes(token), `NativeLibraryPanel.kt missing ${token}`)
+  }
+  assert.ok(!libKt.includes('buildReadingDeskSummary'), 'NativeLibraryPanel.kt must not duplicate reading status summary')
+  assert.ok(!libKt.includes('isReadingHero'), 'NativeLibraryPanel.kt must not render resume hero on Reading page')
+  for (const forbidden of ['SharedPreferences', 'SQLiteDatabase', 'WebView(', 'android.webkit']) {
+    assert.ok(!libKt.includes(forbidden), `NativeLibraryPanel.kt must not contain ${forbidden}`)
+  }
+
+  const ctrlKt = read('src-tauri/android/NativePagesController.kt')
+  for (const token of [
+    'private var noteColorFilter = ""',
+    'private var noteSort = "newest"',
+    'private var noteViewMode = "grouped"',
+    'private var activeNotesMenuActions:',
+    'private fun updateNotesSummary(',
+    'private fun noteTextAction(',
+    'private fun openNotesFilterDialog(',
+    'private fun copyNoteToClipboard(',
+    '"library.annotationPatch"',
+    'openBookNotes = { book ->',
+    'label("笔记")',
+    '"笔记" to "Notes"',
+    '"全部色标" to "All colors"',
+    '"按书分组" to "By book"',
+    '"时间线" to "Timeline"',
+    '"最新优先" to "Newest first"',
+    '"最早优先" to "Oldest first"',
+    '"清空筛选" to "Reset filters"',
+    '"复制" to "Copy"',
+    '"切换色标" to "Change role"',
+    '"写想法" to "Write thought"',
+    '"筛选与排序" to "Filter & sort"',
+    '"全部记录" to "All records"',
+  ]) {
+    assert.ok(ctrlKt.includes(token), `NativePagesController.kt missing ${token}`)
+  }
+})
+
+test('Phase F (E-Ink Reading Stage & Editorial Design 10x): marginals, hairline quick rail, edge progress, monochrome & PDF folio', () => {
+  const readerVue = read('src/views/ReaderView.vue')
+  for (const token of [
+    'readerClock',
+    'epub-edge-progress',
+    'eink-font-readout',
+    'eink-quick-sep',
+    'eink-light-gauge',
+    'panel-head',
+    'panel-close-btn',
+    '.reader.eink-reduced-motion',
+    '--brand: var(--text)',
+  ]) {
+    assert.ok(readerVue.includes(token), `ReaderView.vue missing ${token}`)
+  }
+
+  const pdfVue = read('src/views/PdfReaderView.vue')
+  for (const token of [
+    'cyclePdfContrast',
+    'pdfContrastLabel',
+    'pdfClock',
+    'pdf-folio-progress',
+    'eink-light-gauge',
+    '.paper.eink-reduced-motion',
+    '--brand: var(--text)',
+    'background: var(--bg);',
+  ]) {
+    assert.ok(pdfVue.includes(token), `PdfReaderView.vue missing ${token}`)
+  }
+
+  const tocVue = read('src/components/TocList.vue')
+  assert.ok(tocVue.includes('border-inline-start-color: var(--text)'), 'TocList.vue must use crisp monochrome active indicator')
+  assert.ok(tocVue.includes('border-bottom: 1px solid'), 'TocList.vue must include editorial hairline separator rhythm')
+})
+
+test('Phase G (Native Editorial Design System 10x): borderless underline tabs, single hairline control rails, outlined row CTAs & commonplace book notes', () => {
+  const uiKt = read('src-tauri/android/NativeUi.kt')
+  for (const token of [
+    'fun styleEditorialTab(',
+    'fun styleEditorialRailItem(',
+    'fun railSeparator(',
+    'fun bottomRuleBackground(',
+    'fun editorialSearchBackground(',
+    'fun outlinedActionButton(',
+    'marginStart = if (vertical) 0 else NativeUi.dp(context, 8)',
+  ]) {
+    assert.ok(uiKt.includes(token), `NativeUi.kt missing ${token}`)
+  }
+
+  const libKt = read('src-tauri/android/NativeLibraryPanel.kt')
+  for (const token of [
+    'NativeUi.styleEditorialTab(',
+    'NativeUi.styleEditorialRailItem(',
+    'NativeUi.railSeparator(',
+    'NativeUi.editorialSearchBackground(',
+    'NativeUi.outlinedActionButton(',
+    'if (pages > 1) {',
+  ]) {
+    assert.ok(libKt.includes(token), `NativeLibraryPanel.kt missing ${token}`)
+  }
+  assert.ok(!libKt.includes('类别（全库数量）'), 'NativeLibraryPanel.kt must omit redundant category header noise')
+
+  const ctrlKt = read('src-tauri/android/NativePagesController.kt')
+  for (const token of [
+    'NativeUi.styleEditorialTab(',
+    'NativeUi.styleEditorialRailItem(',
+    'NativeUi.editorialSearchBackground(',
+    'NativeUi.outlinedActionButton(',
+    'NativeUi.bottomRuleBackground(',
+  ]) {
+    assert.ok(ctrlKt.includes(token), `NativePagesController.kt missing ${token}`)
+  }
+  const noteRowStart = ctrlKt.indexOf('private fun noteRow(')
+  const noteRowEnd = ctrlKt.indexOf('private fun editNote(', noteRowStart)
+  assert.ok(noteRowStart >= 0 && noteRowEnd > noteRowStart, 'NativePagesController.kt must define noteRow before editNote')
+  const noteRowBlock = ctrlKt.slice(noteRowStart, noteRowEnd)
+  assert.ok(
+    !noteRowBlock.includes('NativeUi.card('),
+    'NativePagesController.kt noteRow must not wrap entries in boxed NativeUi.card',
+  )
+})

@@ -72,6 +72,7 @@ internal class NativeLibraryUiState {
     var mode = ""
     var tab = "reading"
     var viewMode = "list"
+    var readingViewMode = "list"
     var manage = false
     var returnToId = ""
     var outcomeUnknown = false
@@ -97,6 +98,8 @@ internal class NativeLibraryPanel(
     private val makeGridCard: ((JSONObject, () -> Unit, () -> Unit) -> View)? = null,
     private val resetScroll: () -> Unit = {},
     private val resolveCoverPath: (String) -> String = { _ -> "" },
+    @Suppress("unused")
+    private val openBookNotes: ((JSONObject) -> Unit)? = null,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val root = column()
@@ -216,33 +219,30 @@ internal class NativeLibraryPanel(
             }
         values.forEachIndexed { index, (title, action) ->
             if (index == archiveDividerIndex) {
-                row.addView(
-                    View(activity).apply {
-                        setBackgroundColor(NativeUi.divider(bg))
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    },
-                    LinearLayout.LayoutParams(NativeUi.dp(activity, 1), NativeUi.dp(activity, 28)).apply {
-                        marginStart = NativeUi.dp(activity, 4)
-                        marginEnd = NativeUi.dp(activity, 8)
-                    },
-                )
+                row.addView(NativeUi.railSeparator(activity, bg, heightDp = 18))
             }
-            val isArchiveItem = archiveDividerIndex in 1..index && index < archiveDividerIndex + 3
             row.addView(
                 button(title, action).apply {
                     isSelected = index == selected
+                    textSize = 14.5f
                     fontFeatureSettings = "tnum"
-                    NativeUi.styleTab(this, isSelected, ink, bg)
-                    if (isArchiveItem && !isSelected) {
-                        setPadding(NativeUi.dp(activity, 10), NativeUi.dp(activity, 6), NativeUi.dp(activity, 10), NativeUi.dp(activity, 6))
-                    }
+                    NativeUi.styleEditorialTab(this, isSelected, ink, bg)
                 },
                 LinearLayout.LayoutParams(-2, -2).apply {
-                    marginEnd = NativeUi.dp(activity, 8)
+                    marginEnd = NativeUi.dp(activity, 4)
                 },
             )
         }
-        parent.addView(
+        val stripHost =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = NativeUi.bottomRuleBackground(activity, bg, NativeUi.divider(bg), 1)
+                layoutParams =
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = NativeUi.dp(activity, 4)
+                    }
+            }
+        stripHost.addView(
             NativeUi.configureEinkHorizontalScroll(
                 android.widget.HorizontalScrollView(activity).apply {
                     isHorizontalScrollBarEnabled = false
@@ -250,6 +250,7 @@ internal class NativeLibraryPanel(
                 },
             ),
         )
+        parent.addView(stripHost)
     }
 
     private fun track(dialog: AlertDialog): AlertDialog {
@@ -303,7 +304,7 @@ internal class NativeLibraryPanel(
                 hint = tr("搜索书名、作者、标签", "Search title, author, tags")
                 isSingleLine = true
                 background = null
-                textSize = 14f
+                textSize = 14.5f
                 imeOptions = EditorInfo.IME_ACTION_SEARCH
                 setPadding(0, NativeUi.dp(activity, 6), 0, NativeUi.dp(activity, 6))
             }
@@ -312,23 +313,18 @@ internal class NativeLibraryPanel(
             LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
-                background =
-                    NativeUi.shape(activity, inputBg).apply {
-                        setColor(NativeUi.mutedSurface(inputBg))
-                        cornerRadius = 0f
-                        setStroke(NativeUi.dp(activity, 1), NativeUi.border(inputBg))
-                    }
-                setPadding(NativeUi.dp(activity, 12), NativeUi.dp(activity, 2), NativeUi.dp(activity, 8), NativeUi.dp(activity, 2))
+                background = NativeUi.editorialSearchBackground(activity, inputBg)
+                setPadding(NativeUi.dp(activity, 2), NativeUi.dp(activity, 2), NativeUi.dp(activity, 2), NativeUi.dp(activity, 4))
                 layoutParams =
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = NativeUi.dp(activity, 12)
+                        bottomMargin = NativeUi.dp(activity, 8)
                     }
             }
         row.addView(
             ImageView(activity).apply {
-                setImageDrawable(NativeUi.glyph(activity, "search-library", NativeUi.secondary(inputBg), 18))
+                setImageDrawable(NativeUi.glyph(activity, "search-library", NativeUi.secondary(inputBg), 16))
             },
-            LinearLayout.LayoutParams(NativeUi.dp(activity, 18), NativeUi.dp(activity, 18)).apply {
+            LinearLayout.LayoutParams(NativeUi.dp(activity, 16), NativeUi.dp(activity, 16)).apply {
                 marginEnd = NativeUi.dp(activity, 8)
             },
         )
@@ -623,6 +619,218 @@ internal class NativeLibraryPanel(
 
     private fun surfaceBg() = if (ink == android.graphics.Color.BLACK) android.graphics.Color.WHITE else android.graphics.Color.BLACK
 
+    private fun activeViewMode(): String = if (reading) state.readingViewMode else state.viewMode
+
+    private fun setActiveViewMode(mode: String) {
+        if (reading) state.readingViewMode = mode else state.viewMode = mode
+    }
+
+    private fun toggleManage() {
+        state.manage = !state.manage
+        state.selected.clear()
+        load()
+    }
+
+    private fun sortShortLabel(sortBy: String): String =
+        when (sortBy) {
+            "added" -> tr("加入", "Added")
+            "published" -> tr("出版", "Pub")
+            "title" -> tr("书名", "Title")
+            "author" -> tr("作者", "Author")
+            "progress" -> tr("进度", "Progress")
+            else -> tr("最近", "Recent")
+        }
+
+    private fun activeAdvancedFilterCount(): Int {
+        var count = 0
+        for (key in listOf(
+            "formatFilter",
+            "languageFilter",
+            "audienceFilter",
+            "workCountryFilter",
+            "workPeriodFilter",
+            "availabilityFilter",
+            "classificationStatusFilter",
+            "textbookFilter",
+            "ancientTextFilter",
+        )) {
+            val v = session.optString(key)
+            if (v.isNotBlank() && v != "all") count++
+        }
+        val tags = session.optJSONArray("tagFilter")
+        if (tags != null && tags.length() > 0) count++
+        return count
+    }
+
+    private fun buildTopPagerBar(
+        page: Int,
+        pages: Int,
+        total: Int,
+        panelBg: Int,
+    ): View {
+        val bar =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(NativeUi.dp(activity, 2), NativeUi.dp(activity, 6), NativeUi.dp(activity, 2), NativeUi.dp(activity, 4))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        val cue = if (pages > 1) " ▾" else ""
+        val summary =
+            TextView(activity).apply {
+                text = tr("共", "Total ") + " $total " + tr("册", "items") + " · " + tr("第", "P.") + "$page/$pages$cue"
+                textSize = 12.5f
+                typeface = NativeUi.monoTypeface(false)
+                fontFeatureSettings = "tnum"
+                setTextColor(if (pages > 1) NativeUi.secondary(panelBg) else NativeUi.secondary(panelBg))
+                if (pages > 1) {
+                    setPadding(NativeUi.dp(activity, 2), NativeUi.dp(activity, 4), NativeUi.dp(activity, 8), NativeUi.dp(activity, 4))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        if (canAct()) openPageJumpDialog(page, pages)
+                    }
+                }
+            }
+        bar.addView(summary, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (pages > 1) {
+            bar.addView(
+                button(tr("‹ 上页", "‹ Prev")) {
+                    session.put("page", page - 1)
+                    resetScroll()
+                    load(persist = !reading)
+                }.apply {
+                    isEnabled = page > 1
+                    NativeUi.styleEditorialRailItem(this, false, ink, panelBg)
+                    textSize = 13f
+                },
+            )
+            bar.addView(NativeUi.railSeparator(activity, panelBg, heightDp = 14))
+            bar.addView(
+                button(tr("下页 ›", "Next ›")) {
+                    session.put("page", page + 1)
+                    resetScroll()
+                    load(persist = !reading)
+                }.apply {
+                    isEnabled = page < pages
+                    NativeUi.styleEditorialRailItem(this, false, ink, panelBg)
+                    textSize = 13f
+                },
+            )
+        }
+        return bar
+    }
+
+    private fun buildResumeCard(lastRead: JSONObject): View {
+        val stripBg = surfaceBg()
+        val pct =
+            if (!lastRead.isNull("progress") && lastRead.optDouble("progress").isFinite()) {
+                (lastRead.optDouble("progress").coerceIn(0.0, 1.0) * 100).toInt()
+            } else {
+                0
+            }
+        val fill = android.graphics.drawable.GradientDrawable().apply { setColor(NativeUi.mutedSurface(stripBg)) }
+        val topRule = android.graphics.drawable.GradientDrawable().apply { setColor(NativeUi.divider(stripBg)) }
+        val bottomRule = android.graphics.drawable.GradientDrawable().apply { setColor(NativeUi.divider(stripBg)) }
+        val leftRule = android.graphics.drawable.GradientDrawable().apply { setColor(ink) }
+        val spotlightBg =
+            android.graphics.drawable.LayerDrawable(arrayOf(fill, topRule, bottomRule, leftRule)).apply {
+                setLayerHeight(1, NativeUi.dp(activity, 1))
+                setLayerGravity(1, android.view.Gravity.TOP)
+                setLayerHeight(2, NativeUi.dp(activity, 1))
+                setLayerGravity(2, android.view.Gravity.BOTTOM)
+                setLayerWidth(3, NativeUi.dp(activity, 3))
+                setLayerGravity(3, android.view.Gravity.START)
+            }
+        val card =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = spotlightBg
+                setPadding(
+                    NativeUi.dp(activity, 14),
+                    NativeUi.dp(activity, 10),
+                    NativeUi.dp(activity, 10),
+                    NativeUi.dp(activity, 10),
+                )
+                layoutParams =
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = NativeUi.dp(activity, 10)
+                    }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (canAct()) remember(lastRead.getString("id")) { openReader(lastRead) }
+                }
+            }
+        val mainRow =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+        val infoCol = column()
+        val captionParts = mutableListOf(tr("上次阅读", "Last read"))
+        val author = lastRead.optString("author").takeIf { it.isNotBlank() && it != "null" }
+        if (author != null) captionParts.add(author)
+        if (pct > 0) captionParts.add("$pct%")
+        infoCol.addView(
+            TextView(activity).apply {
+                text = captionParts.joinToString(" · ")
+                textSize = 11.5f
+                typeface = NativeUi.monoTypeface(false)
+                fontFeatureSettings = "tnum"
+                setTextColor(NativeUi.secondary(stripBg))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            },
+        )
+        infoCol.addView(
+            TextView(activity).apply {
+                text = lastRead.optString("title")
+                textSize = 16f
+                setTypeface(NativeUi.editorialTypeface(true), android.graphics.Typeface.BOLD)
+                setTextColor(ink)
+                setPadding(0, NativeUi.dp(activity, 2), 0, NativeUi.dp(activity, 2))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            },
+        )
+        if (pct > 0) {
+            infoCol.addView(
+                NativeUi.foreEdgeProgressBar(activity, pct, ink, stripBg, 96).apply {
+                    (layoutParams as LinearLayout.LayoutParams).topMargin = NativeUi.dp(activity, 4)
+                },
+            )
+        }
+        mainRow.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val btnRow =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+        btnRow.addView(
+            button(tr("详情", "Details")) {
+                remember(lastRead.getString("id")) { openDetails(lastRead) }
+            }.apply {
+                NativeUi.styleEditorialRailItem(this, false, ink, stripBg)
+                textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = NativeUi.dp(activity, 6) }
+            },
+        )
+        btnRow.addView(
+            NativeUi.primaryButton(activity, tr("继续", "Open"), ink, stripBg) {
+                if (canAct()) remember(lastRead.getString("id")) { openReader(lastRead) }
+            }.apply {
+                textSize = 13f
+                minHeight = NativeUi.dp(activity, 40)
+                minimumHeight = NativeUi.dp(activity, 40)
+                setPadding(NativeUi.dp(activity, 14), NativeUi.dp(activity, 6), NativeUi.dp(activity, 14), NativeUi.dp(activity, 6))
+            },
+        )
+        mainRow.addView(btnRow)
+        card.addView(mainRow)
+        return card
+    }
+
     private fun filtersChanged() {
         session.put("page", 1).put("orderedBookIds", JSONArray()).put("returnedFromReader", false)
         session.remove("lastViewedBookId")
@@ -709,9 +917,7 @@ internal class NativeLibraryPanel(
                     }
                 },
                 tr("管理 / 多选", "Manage / select") to {
-                    state.manage = !state.manage
-                    state.selected.clear()
-                    load()
+                    toggleManage()
                 },
             )
         val management =
@@ -760,7 +966,10 @@ internal class NativeLibraryPanel(
         notice.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
         onSummary(
             if (reading) {
-                null
+                val tabCounts = result.optJSONObject("tabCounts")
+                val activeCount = tabCounts?.optInt("reading") ?: result.optInt("total")
+                "$activeCount " + tr("在读", "reading") + " · " + tr("累计", "Total") +
+                    " ${(result.getDouble("readingSeconds") / 60).toInt()} min"
             } else {
                 "${result.getInt("allCount")} " + tr("本/篇", "books/papers") + " · " + tr("累计阅读", "Cumulative reading") +
                     " ${(result.getDouble("readingSeconds") / 60).toInt()} min"
@@ -771,66 +980,7 @@ internal class NativeLibraryPanel(
         if (!reading && !state.manage) {
             val lastRead = result.optJSONObject("lastReadBook")
             if (lastRead != null && lastRead.optString("id").isNotBlank()) {
-                val stripBg = surfaceBg()
-                val pct =
-                    if (!lastRead.isNull("progress") && lastRead.optDouble("progress").isFinite()) {
-                        (lastRead.optDouble("progress").coerceIn(0.0, 1.0) * 100).toInt()
-                    } else {
-                        0
-                    }
-                val resumeStrip =
-                    LinearLayout(activity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = android.view.Gravity.CENTER_VERTICAL
-                        background = NativeUi.hairlineShape(activity, stripBg, true)
-                        setPadding(
-                            NativeUi.dp(activity, 12),
-                            NativeUi.dp(activity, 8),
-                            NativeUi.dp(activity, 12),
-                            NativeUi.dp(activity, 8),
-                        )
-                        layoutParams =
-                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                                bottomMargin = NativeUi.dp(activity, 8)
-                            }
-                        isClickable = true
-                        isFocusable = true
-                        setOnClickListener {
-                            if (canAct()) remember(lastRead.getString("id")) { openReader(lastRead) }
-                        }
-                    }
-                val infoCol =
-                    LinearLayout(activity).apply {
-                        orientation = LinearLayout.VERTICAL
-                    }
-                val captionText =
-                    if (pct > 0) tr("继续阅读", "Continue reading") + " · $pct%" else tr("最近阅读", "Recent reading")
-                infoCol.addView(
-                    TextView(activity).apply {
-                        text = captionText
-                        textSize = 11.5f
-                        setTextColor(NativeUi.secondary(stripBg))
-                    },
-                )
-                infoCol.addView(
-                    TextView(activity).apply {
-                        text = lastRead.optString("title")
-                        textSize = 14f
-                        setTypeface(null, android.graphics.Typeface.BOLD)
-                        setTextColor(ink)
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                    },
-                )
-                resumeStrip.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                resumeStrip.addView(
-                    NativeUi.primaryButton(activity, tr("继续", "Open"), ink, stripBg) {
-                        if (canAct()) remember(lastRead.getString("id")) { openReader(lastRead) }
-                    }.apply {
-                        textSize = 13f
-                    },
-                )
-                root.addView(resumeStrip)
+                root.addView(buildResumeCard(lastRead))
             }
         }
         if (reading) {
@@ -868,6 +1018,80 @@ internal class NativeLibraryPanel(
                 listOf("reading", "recent", "wanted", "paused", "finished", "abandoned").indexOf(state.tab),
                 archiveDividerIndex = 3,
             )
+            val readingBg = surfaceBg()
+            val readingRailRow =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+            for ((modeKey, modeLabel) in listOf(
+                "list" to tr("列表", "List"),
+                "two-col" to tr("双列", "2-Col"),
+                "grid" to tr("网格", "Grid"),
+            )) {
+                readingRailRow.addView(
+                    button(modeLabel) {
+                        if (activeViewMode() != modeKey) {
+                            setActiveViewMode(modeKey)
+                            draw(current, epoch)
+                            repaint()
+                        }
+                    }.apply {
+                        NativeUi.styleEditorialRailItem(this, activeViewMode() == modeKey, ink, readingBg)
+                        textSize = 13.5f
+                    },
+                )
+            }
+            readingRailRow.addView(NativeUi.railSeparator(activity, readingBg))
+            val currentReadingSort = session.optString("sortBy", "recent")
+            readingRailRow.addView(
+                button(tr("排序·", "Sort: ") + sortShortLabel(currentReadingSort) + " ▾") {
+                    choose(
+                        tr("排序", "Sort"),
+                        listOf(
+                            "recent" to tr("最近阅读", "Last read"),
+                            "progress" to tr("进度", "Progress"),
+                            "title" to tr("书名", "Title"),
+                            "author" to tr("作者", "Author"),
+                            "added" to tr("加入时间", "Added"),
+                        ),
+                        selectedKey = currentReadingSort,
+                    ) { chosenSort ->
+                        session.put("sortBy", chosenSort)
+                        session.put("page", 1)
+                        resetScroll()
+                        load(persist = false)
+                    }
+                }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, ink, readingBg)
+                    textSize = 13.5f
+                },
+            )
+            readingRailRow.addView(NativeUi.railSeparator(activity, readingBg))
+            readingRailRow.addView(
+                button(tr("管理", "Manage")) { toggleManage() }.apply {
+                    NativeUi.styleEditorialRailItem(this, state.manage, ink, readingBg)
+                    textSize = 13.5f
+                },
+            )
+            val readingRailHost =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = NativeUi.bottomRuleBackground(activity, readingBg, NativeUi.divider(readingBg), 1)
+                    layoutParams =
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = NativeUi.dp(activity, 6)
+                        }
+                }
+            readingRailHost.addView(
+                NativeUi.configureEinkHorizontalScroll(
+                    android.widget.HorizontalScrollView(activity).apply {
+                        isHorizontalScrollBarEnabled = false
+                        addView(readingRailRow)
+                    },
+                ),
+            )
+            root.addView(readingRailHost)
         }
         if (!reading) {
             val values = result.getJSONObject("facets").getJSONArray("categoryFilter")
@@ -879,14 +1103,6 @@ internal class NativeLibraryPanel(
                 }
             val visibleCategoryValues = categories.map { it.getString("value") }.toSet()
             if (categories.isNotEmpty()) {
-                val bg = if (ink == android.graphics.Color.BLACK) android.graphics.Color.WHITE else android.graphics.Color.BLACK
-                root.addView(
-                    text(tr("类别（全库数量）", "Categories (library totals)"), 12f).apply {
-                        typeface = NativeUi.monoTypeface(true)
-                        setTextColor(NativeUi.secondary(bg))
-                        setPadding(0, NativeUi.dp(activity, 2), 0, NativeUi.dp(activity, 4))
-                    },
-                )
                 tabs(
                     root,
                     listOf(
@@ -913,35 +1129,34 @@ internal class NativeLibraryPanel(
             }
             val bg = surfaceBg()
             val facetsObj = result.optJSONObject("facets")
-            val viewStrip =
-                NativeActionFlow(activity).apply {
-                    layoutParams =
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                            topMargin = NativeUi.dp(activity, 2)
-                            bottomMargin = NativeUi.dp(activity, 6)
-                        }
+            val viewRailRow =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
                 }
             for ((modeKey, modeLabel) in listOf(
                 "list" to tr("列表", "List"),
                 "two-col" to tr("双列", "2-Col"),
-                "grid" to tr("封面网格", "Grid"),
+                "grid" to tr("网格", "Grid"),
             )) {
-                viewStrip.addView(
+                viewRailRow.addView(
                     button(modeLabel) {
-                        if (state.viewMode != modeKey) {
-                            state.viewMode = modeKey
+                        if (activeViewMode() != modeKey) {
+                            setActiveViewMode(modeKey)
                             draw(current, epoch)
                             repaint()
                         }
                     }.apply {
-                        NativeUi.styleTab(this, state.viewMode == modeKey, ink, bg)
-                        textSize = 13f
+                        NativeUi.styleEditorialRailItem(this, activeViewMode() == modeKey, ink, bg)
+                        textSize = 13.5f
                     },
                 )
             }
             if (facetsObj != null) {
-                viewStrip.addView(
-                    button(tr("排序", "Sort")) {
+                viewRailRow.addView(NativeUi.railSeparator(activity, bg))
+                val curSort = session.optString("sortBy", "recent")
+                viewRailRow.addView(
+                    button(tr("排序·", "Sort: ") + sortShortLabel(curSort) + " ▾") {
                         choose(
                             tr("排序", "Sort"),
                             listOf(
@@ -952,45 +1167,79 @@ internal class NativeLibraryPanel(
                                 "author" to tr("作者", "Author"),
                                 "progress" to tr("进度", "Progress"),
                             ),
-                            selectedKey = session.optString("sortBy", "recent"),
+                            selectedKey = curSort,
                         ) {
                             session.put("sortBy", it)
                             filtersChanged()
                         }
                     }.apply {
-                        textSize = 13f
+                        NativeUi.styleEditorialRailItem(this, false, ink, bg)
+                        textSize = 13.5f
                     },
                 )
-                viewStrip.addView(
-                    button(tr("筛选", "Filter")) { advanced(facetsObj) }.apply {
-                        textSize = 13f
+                val advCount = activeAdvancedFilterCount()
+                viewRailRow.addView(
+                    button(if (advCount > 0) tr("筛选", "Filter") + " ($advCount)" else tr("筛选 ▾", "Filter ▾")) { advanced(facetsObj) }.apply {
+                        NativeUi.styleEditorialRailItem(this, advCount > 0, ink, bg)
+                        textSize = 13.5f
                     },
                 )
-                viewStrip.addView(
+                val activeId = session.optString("activeBooklistId")
+                viewRailRow.addView(
                     button(tr("书单", "Booklists")) { chooseBooklist() }.apply {
-                        val activeId = session.optString("activeBooklistId")
-                        if (activeId.isNotBlank()) NativeUi.styleTab(this, true, ink, bg)
-                        textSize = 13f
+                        NativeUi.styleEditorialRailItem(this, activeId.isNotBlank(), ink, bg)
+                        textSize = 13.5f
                     },
                 )
+                viewRailRow.addView(NativeUi.railSeparator(activity, bg))
                 val curStatus = session.optString("statusFilter", "")
                 for ((statusKey, statusCaption) in listOf(
                     "reading" to tr("在读", "Reading"),
                     "wanted" to tr("想读", "Wanted"),
                     "finished" to tr("已读", "Finished"),
                 )) {
-                    viewStrip.addView(
+                    viewRailRow.addView(
                         button(statusCaption) {
                             session.put("statusFilter", if (curStatus == statusKey) "" else statusKey)
                             filtersChanged()
                         }.apply {
-                            NativeUi.styleTab(this, curStatus == statusKey, ink, bg)
-                            textSize = 13f
+                            NativeUi.styleEditorialRailItem(this, curStatus == statusKey, ink, bg)
+                            textSize = 13.5f
                         },
                     )
                 }
             }
-            root.addView(viewStrip)
+            viewRailRow.addView(NativeUi.railSeparator(activity, bg))
+            viewRailRow.addView(
+                button(tr("管理", "Manage")) { toggleManage() }.apply {
+                    NativeUi.styleEditorialRailItem(this, state.manage, ink, bg)
+                    textSize = 13.5f
+                },
+            )
+            viewRailRow.addView(
+                button(tr("+ 导入", "+ Import")) { userAction("importBooks") }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, ink, bg)
+                    textSize = 13.5f
+                },
+            )
+            val viewRailHost =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = NativeUi.bottomRuleBackground(activity, bg, NativeUi.divider(bg), 1)
+                    layoutParams =
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = NativeUi.dp(activity, 6)
+                        }
+                }
+            viewRailHost.addView(
+                NativeUi.configureEinkHorizontalScroll(
+                    android.widget.HorizontalScrollView(activity).apply {
+                        isHorizontalScrollBarEnabled = false
+                        addView(viewRailRow)
+                    },
+                ),
+            )
+            root.addView(viewRailHost)
 
             val activeChips = collectActiveFilterChips(visibleCategoryValues)
             if (activeChips.isNotEmpty()) {
@@ -998,23 +1247,20 @@ internal class NativeLibraryPanel(
                     NativeActionFlow(activity).apply {
                         layoutParams =
                             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                                bottomMargin = NativeUi.dp(activity, 8)
+                                bottomMargin = NativeUi.dp(activity, 6)
                             }
                     }
                 for ((chipLabel, clearAction) in activeChips) {
                     chipFlow.addView(
                         button("$chipLabel ×") { clearAction() }.apply {
+                            NativeUi.styleEditorialRailItem(this, false, ink, bg)
                             textSize = 13f
-                            setPadding(NativeUi.dp(activity, 12), NativeUi.dp(activity, 6), NativeUi.dp(activity, 12), NativeUi.dp(activity, 6))
                         },
                     )
                 }
                 chipFlow.addView(
-                    NativeUi.primaryButton(activity, tr("清空筛选", "Reset filters"), ink, bg) {
+                    NativeUi.outlinedActionButton(activity, tr("清空筛选", "Reset filters"), ink, bg) {
                         clearAllFilters()
-                    }.apply {
-                        textSize = 13f
-                        setPadding(NativeUi.dp(activity, 12), NativeUi.dp(activity, 6), NativeUi.dp(activity, 12), NativeUi.dp(activity, 6))
                     },
                 )
                 root.addView(chipFlow)
@@ -1096,20 +1342,25 @@ internal class NativeLibraryPanel(
             }
             root.addView(emptyCard)
         }
-        val useGridContainer = !reading && state.viewMode in listOf("grid", "two-col")
+        val totalItems = result.optInt("total", 0)
+        if (totalItems > 0 && totalPageCount > 1 && !state.manage) {
+            root.addView(buildTopPagerBar(currentPageNumber, totalPageCount, totalItems, surfaceBg()))
+        }
+        val activeMode = activeViewMode()
+        val useGridContainer = activeMode in listOf("grid", "two-col")
         val itemHost: ViewGroup =
             if (useGridContainer) {
                 NativeBookGridLayout(
                     activity,
-                    minCellDp = if (state.viewMode == "grid") 160 else 340,
-                    maxColumns = if (state.viewMode == "grid") 4 else 2,
+                    minCellDp = if (activeMode == "grid") 160 else 340,
+                    maxColumns = if (activeMode == "grid") 4 else 2,
                     spacingDp = 12,
                 ).also { root.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)) }
             } else {
                 root
             }
         val cardBuilder: (JSONObject, () -> Unit, () -> Unit) -> View =
-            if (!reading && state.viewMode == "grid" && makeGridCard != null) makeGridCard else makeCard
+            if (activeMode == "grid" && makeGridCard != null) makeGridCard else makeCard
         val idArray = JSONArray()
         data class PendingCard(val id: String, val wrapper: LinearLayout, val placeholder: View, val view: JSONObject, val check: CheckBox)
         val pendingCards = ArrayList<PendingCard>()
@@ -1218,42 +1469,41 @@ internal class NativeLibraryPanel(
         val pages = result.getInt("totalPages")
         val panelBg = surfaceBg()
         if (result.getInt("total") == 0) return
-        val pagingBar =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(NativeUi.dp(activity, 4), NativeUi.dp(activity, 14), NativeUi.dp(activity, 4), NativeUi.dp(activity, 14))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            }
-        val pageInfo =
-            TextView(activity).apply {
-                val cue = if (pages > 1) " ▾" else ""
-                text = "$page / $pages$cue · " + tr("共", "Total ") + "${result.getInt("total")} " + tr("册", "items")
-                textSize = 13f
-                setTextColor(if (pages > 1) ink else NativeUi.secondary(panelBg))
-                setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.NORMAL)
-                fontFeatureSettings = "tnum"
-                if (pages > 1) {
-                    setPadding(NativeUi.dp(activity, 8), NativeUi.dp(activity, 8), NativeUi.dp(activity, 8), NativeUi.dp(activity, 8))
+        if (pages > 1) {
+            val pagingBar =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(NativeUi.dp(activity, 4), NativeUi.dp(activity, 14), NativeUi.dp(activity, 4), NativeUi.dp(activity, 10))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                }
+            val pageInfo =
+                TextView(activity).apply {
+                    text = "$page / $pages ▾ · " + tr("共", "Total ") + "${result.getInt("total")} " + tr("册", "items")
+                    textSize = 13f
+                    setTextColor(ink)
+                    typeface = NativeUi.monoTypeface(false)
+                    fontFeatureSettings = "tnum"
+                    setPadding(NativeUi.dp(activity, 4), NativeUi.dp(activity, 8), NativeUi.dp(activity, 8), NativeUi.dp(activity, 8))
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
                         if (canAct()) openPageJumpDialog(page, pages)
                     }
                 }
-            }
-        pagingBar.addView(pageInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        if (pages > 1) {
+            pagingBar.addView(pageInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val pagerButtons =
                 LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = android.view.Gravity.END
                 }
             pagerButtons.addView(
-                button(tr("上页", "Previous")) {
-                    session.put("page", page - 1)
-                    resetScroll()
-                    load(persist = !reading)
+                NativeUi.outlinedActionButton(activity, tr("‹ 上页", "‹ Previous"), ink, panelBg) {
+                    if (canAct()) {
+                        session.put("page", page - 1)
+                        resetScroll()
+                        load(persist = !reading)
+                    }
                 }.apply {
                     isEnabled = page > 1
                 },
@@ -1262,17 +1512,19 @@ internal class NativeLibraryPanel(
                 },
             )
             pagerButtons.addView(
-                button(tr("下页", "Next")) {
-                    session.put("page", page + 1)
-                    resetScroll()
-                    load(persist = !reading)
+                NativeUi.outlinedActionButton(activity, tr("下页 ›", "Next ›"), ink, panelBg) {
+                    if (canAct()) {
+                        session.put("page", page + 1)
+                        resetScroll()
+                        load(persist = !reading)
+                    }
                 }.apply {
                     isEnabled = page < pages
                 },
             )
             pagingBar.addView(pagerButtons)
+            root.addView(pagingBar)
         }
-        root.addView(pagingBar)
         root.addView(
             NativeUi.colophonTailpiece(
                 activity,

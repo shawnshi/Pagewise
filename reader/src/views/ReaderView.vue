@@ -218,7 +218,7 @@ const epubMediaModal = ref<{ kind: 'image' | 'table'; src?: string; alt?: string
 
 const anyOverlayOpen = (blockingOnly = false) => {
   const dockedSidePanel = blockingOnly && panel.value !== 'none' && (container.value?.clientWidth ?? 9999) >= 680
-  return (panel.value !== 'none' && !dockedSidePanel) || settingsOpen.value || ttsPanel.value || modes.panelOpen.value || !!activeAnnotation.value || jumpOpen.value || dj.overlayOpen.value || readerMoreOpen.value || endRecommendationsOpen.value || !!epubFootnote.value || !!epubMediaModal.value
+  return (panel.value !== 'none' && !dockedSidePanel) || settingsOpen.value || ttsPanel.value || modes.panelOpen.value || !!activeAnnotation.value || jumpOpen.value || Boolean(lateCompanion.value?.overlayOpen.value) || readerMoreOpen.value || endRecommendationsOpen.value || !!epubFootnote.value || !!epubMediaModal.value
 }
 
 /** 显示工具栏; autoHide 时若几秒内无交互且无面板打开则自动隐去 */
@@ -866,7 +866,7 @@ watch([() => effectiveReader.value, appDark, readerLayout, portraitView], () => 
   prefsTimer = setTimeout(applyPrefs, 120)
 }, { deep: true })
 // 侧栏开关时重算分屏宽度并重排正文, 避免分屏面板遮挡或双栏挤压
-watch([panel, () => dj.outlineOpen.value && wideReaderViewport.value], () => {
+watch([panel, () => Boolean(lateCompanion.value?.outlineOpen.value && wideReaderViewport.value)], () => {
   void nextTick(() => {
     if (view && !typographyApplying.value) applyPrefs()
   })
@@ -922,28 +922,64 @@ function onRelocate(e: CustomEvent) {
  * 翻页模式的页眉页脚: 淡色显示章节名与阅读进度, 工具栏收起时也知道读到哪。
  * foliate 每次重排都会重建这些节点, 所以随 relocate 一起刷新。
  */
+const formatReaderClock = () => {
+  try {
+    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  } catch {
+    return ''
+  }
+}
+const readerClock = ref(formatReaderClock())
+const readerClockTimer = setInterval(() => {
+  const next = formatReaderClock()
+  if (next && next !== readerClock.value) {
+    readerClock.value = next
+    if (!loading.value) updateMarginals()
+  }
+}, 30000)
+
 function updateMarginals() {
   const r = view?.renderer
   if (!r?.heads?.length || !r?.feet?.length) return
   // 沉浸等模式可要求页眉 / 页脚留白
   const policy = modes.marginalsPolicy.value
-  const marginalSize = `${Math.max(12, Math.round(effectiveTypography.value.fontSize * 0.68 * 10) / 10)}px`
+  const marginalSize = `${Math.max(12, Math.round(effectiveTypography.value.fontSize * 0.66 * 10) / 10)}px`
+  const titleText = meta.value?.title || ''
+  const chapterText = chapterLabel.value || ''
   r.heads.forEach((el: HTMLElement, i: number) => {
     el.style.fontSize = marginalSize
-    el.textContent = i === 0 && policy.head ? (chapterLabel.value || meta.value?.title || '') : ''
+    el.style.fontVariantNumeric = 'tabular-nums'
+    el.style.letterSpacing = '0.02em'
+    el.style.opacity = '0.62'
+    el.style.paddingBottom = '3px'
+    el.style.borderBottom = policy.head ? '1px solid color-mix(in srgb, currentColor 14%, transparent)' : 'none'
+    if (!policy.head) {
+      el.textContent = ''
+    } else if (r.heads.length >= 2) {
+      el.textContent = i === 0 ? titleText : (chapterText || titleText)
+    } else {
+      el.textContent = i === 0
+        ? (chapterText && titleText && chapterText !== titleText ? `${titleText} · ${chapterText}` : (chapterText || titleText))
+        : ''
+    }
   })
-  // 左下: 本章剩余; 右下: 页码 / 百分比。双栏时分居左右两栏, 单栏时同一行两端对齐
+  // 左下: 本章剩余; 右下: 页码 / 百分比 + 静默时钟。双栏时分居左右两栏, 单栏时同一行两端对齐
   const feet: HTMLElement[] = r.feet
   // 打字机 / 歌词运行时, 页脚留白给阅读模式的状态条用
   const guiding = modes.progressActive.value
   const left = policy.footLeft && !guiding ? chapterLeftText.value : ''
-  const right = policy.footRight && !guiding ? progressText.value : ''
+  const rawRight = policy.footRight && !guiding ? progressText.value : ''
+  const right = rawRight && readerClock.value ? `${rawRight} · ${readerClock.value}` : rawRight
   feet.forEach((el, idx) => {
     el.style.display = 'flex'
     el.style.fontSize = marginalSize
+    el.style.fontVariantNumeric = 'tabular-nums'
+    el.style.opacity = '0.68'
+    el.style.paddingTop = '3px'
     el.style.gap = '1em'
     const wantLeft = idx === 0 && left
     const wantRight = idx === feet.length - 1 && right
+    el.style.borderTop = (wantLeft || wantRight) ? '1px solid color-mix(in srgb, currentColor 14%, transparent)' : 'none'
     if (!wantLeft && !wantRight) {
       if (el.childNodes.length) el.replaceChildren()
       return
@@ -4205,6 +4241,7 @@ onBeforeUnmount(() => {
   clearTimeout(tocFractionTimer)
   clearInterval(nowTimer)
   clearInterval(twClockTimer)
+  clearInterval(readerClockTimer)
   document.removeEventListener('pointerdown', onJumpOutside, true)
   if (pageMeasure.key) {
     try { localStorage.setItem(PAGE_MEASURE_KEY, JSON.stringify(pageMeasure)) } catch { /* 忽略 */ }
@@ -4386,16 +4423,10 @@ onBeforeRouteLeave(async () => {
         </div>
       </div>
       <div v-if="modes.einkActive.value || modes.einkDevice" class="eink-quick-strip" role="toolbar" aria-label="墨水屏快捷控制">
-        <button type="button" class="eink-quick-btn" @click="onyxEpd.repaint('gc')">全刷</button>
-        <button
-          v-if="frontLightState.supported"
-          type="button"
-          class="eink-quick-btn"
-          :class="{ active: epubQuickLightOpen }"
-          @click="frontLightState = onyxFrontLight.refresh(); epubQuickLightOpen = !epubQuickLightOpen"
-        >前光</button>
-        <button type="button" class="eink-quick-btn" @click="stepQuickFontSize(-1)">A−</button>
-        <button type="button" class="eink-quick-btn" @click="stepQuickFontSize(1)">A+</button>
+        <button type="button" class="eink-quick-btn" :aria-label="t('reader.fontSize') + ' -'" @click="stepQuickFontSize(-1)">A−</button>
+        <span class="eink-font-readout" :title="t('reader.fontSize')">{{ settings.reader.fontSize }}</span>
+        <button type="button" class="eink-quick-btn" :aria-label="t('reader.fontSize') + ' +'" @click="stepQuickFontSize(1)">A+</button>
+        <span class="eink-quick-sep" aria-hidden="true" />
         <button type="button" class="eink-quick-btn" @click="cycleQuickLineHeight">{{ quickLineHeightLabel }}</button>
         <button
           type="button"
@@ -4404,6 +4435,7 @@ onBeforeRouteLeave(async () => {
           :aria-pressed="settings.reader.maxColumnCount === 2"
           @click="toggleQuickColumns"
         >{{ settings.reader.maxColumnCount === 2 ? '双栏' : '单栏' }}</button>
+        <span class="eink-quick-sep" aria-hidden="true" />
         <button
           type="button"
           class="eink-quick-btn"
@@ -4417,22 +4449,36 @@ onBeforeRouteLeave(async () => {
           :class="{ active: dj.outlineOpen.value }"
           @click="dj.openOutline()"
         >伴读</button>
+        <span class="eink-quick-sep" aria-hidden="true" />
+        <button
+          v-if="frontLightState.supported"
+          type="button"
+          class="eink-quick-btn"
+          :class="{ active: epubQuickLightOpen }"
+          @click="frontLightState = onyxFrontLight.refresh(); epubQuickLightOpen = !epubQuickLightOpen"
+        >前光</button>
+        <button type="button" class="eink-quick-btn" @click="onyxEpd.repaint('gc')">全刷</button>
       </div>
       <div v-if="(modes.einkActive.value || modes.einkDevice) && epubQuickLightOpen && frontLightState.supported" class="eink-light-popover card">
-        <div class="eink-light-presets">
-          <button type="button" class="eink-quick-btn" @click="applyEpubLightPreset('daylight')">日间</button>
-          <button type="button" class="eink-quick-btn" @click="applyEpubLightPreset('eyecare')">护眼</button>
-          <button type="button" class="eink-quick-btn" @click="applyEpubLightPreset('night')">夜间</button>
-          <button type="button" class="eink-quick-btn" @click="applyEpubLightPreset('off')">关闭</button>
+        <div class="eink-light-presets segmented">
+          <button type="button" @click="applyEpubLightPreset('daylight')">日间</button>
+          <button type="button" @click="applyEpubLightPreset('eyecare')">护眼</button>
+          <button type="button" @click="applyEpubLightPreset('night')">夜间</button>
+          <button type="button" @click="applyEpubLightPreset('off')">关闭</button>
         </div>
         <div class="eink-light-steppers">
-          <span>冷光 {{ frontLightState.cold }}%</span>
+          <span class="eink-light-label">冷光</span>
           <button type="button" class="eink-quick-btn" @click="stepEpubLight('cold', -10)">−</button>
+          <span class="eink-light-gauge" aria-hidden="true"><span :style="{ width: `${Math.max(0, Math.min(100, frontLightState.cold))}%` }" /></span>
           <button type="button" class="eink-quick-btn" @click="stepEpubLight('cold', 10)">+</button>
+          <span class="eink-light-pct">{{ frontLightState.cold }}%</span>
           <template v-if="frontLightState.ctmSupported">
-            <span>暖光 {{ frontLightState.warm }}%</span>
+            <span class="eink-quick-sep" aria-hidden="true" />
+            <span class="eink-light-label">暖光</span>
             <button type="button" class="eink-quick-btn" @click="stepEpubLight('warm', -10)">−</button>
+            <span class="eink-light-gauge" aria-hidden="true"><span :style="{ width: `${Math.max(0, Math.min(100, frontLightState.warm))}%` }" /></span>
             <button type="button" class="eink-quick-btn" @click="stepEpubLight('warm', 10)">+</button>
+            <span class="eink-light-pct">{{ frontLightState.warm }}%</span>
           </template>
         </div>
       </div>
@@ -4473,7 +4519,10 @@ onBeforeRouteLeave(async () => {
       <!-- 侧栏面板 (宽屏右侧分屏不遮挡正文, 窄屏底部半屏抽屉) -->
       <aside v-if="panel !== 'none'" ref="panelEl" class="panel card">
         <template v-if="panel === 'toc'">
-          <h3>{{ t('reader.toc') }}</h3>
+          <div class="panel-head">
+            <h3>{{ t('reader.toc') }}</h3>
+            <button type="button" class="icon-btn panel-close-btn" :title="t('common.close')" :aria-label="t('common.close')" @click="panel = 'none'">×</button>
+          </div>
           <div class="panel-body">
             <p v-if="tocAuto" class="panel-tip">{{ t('reader.tocAuto') }}</p>
             <TocList :items="toc" :current-href="currentTocHref" @navigate="navigateToc" />
@@ -4482,13 +4531,16 @@ onBeforeRouteLeave(async () => {
         </template>
 
         <template v-else-if="panel === 'annotations'">
-          <div class="anno-tabs">
-            <button :class="{ active: annoTab === 'highlight' }" @click="annoTab = 'highlight'">
-              {{ t('reader.highlightsTab') }} ({{ highlights.length }})
-            </button>
-            <button :class="{ active: annoTab === 'bookmark' }" @click="annoTab = 'bookmark'">
-              {{ t('reader.bookmarksTab') }} ({{ bookmarks.length }})
-            </button>
+          <div class="panel-head">
+            <div class="anno-tabs" style="flex: 1">
+              <button :class="{ active: annoTab === 'highlight' }" @click="annoTab = 'highlight'">
+                {{ t('reader.highlightsTab') }} ({{ highlights.length }})
+              </button>
+              <button :class="{ active: annoTab === 'bookmark' }" @click="annoTab = 'bookmark'">
+                {{ t('reader.bookmarksTab') }} ({{ bookmarks.length }})
+              </button>
+            </div>
+            <button type="button" class="icon-btn panel-close-btn" :title="t('common.close')" :aria-label="t('common.close')" @click="panel = 'none'">×</button>
           </div>
           <div class="panel-body">
             <template v-if="annoTab === 'highlight'">
@@ -4515,7 +4567,10 @@ onBeforeRouteLeave(async () => {
         </template>
 
         <template v-else-if="panel === 'ai'">
-          <h3 class="ai-title"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M10 3a1 1 0 0 1 .95.68l1.3 3.9a3 3 0 0 0 1.9 1.9l3.9 1.3a1 1 0 0 1 0 1.9l-3.9 1.3a3 3 0 0 0-1.9 1.9l-1.3 3.9a1 1 0 0 1-1.9 0l-1.3-3.9a3 3 0 0 0-1.9-1.9l-3.9-1.3a1 1 0 0 1 0-1.9l3.9-1.3a3 3 0 0 0 1.9-1.9l1.3-3.9A1 1 0 0 1 10 3zm8-1a1 1 0 0 1 .95.68l.4 1.2.97.32a1 1 0 0 1 0 1.9l-.97.32-.4 1.2a1 1 0 0 1-1.9 0l-.4-1.2-.97-.32a1 1 0 0 1 0-1.9l.97-.32.4-1.2A1 1 0 0 1 18 2z"/></svg>{{ t('ai.title') }}</h3>
+          <div class="panel-head">
+            <h3 class="ai-title"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M10 3a1 1 0 0 1 .95.68l1.3 3.9a3 3 0 0 0 1.9 1.9l3.9 1.3a1 1 0 0 1 0 1.9l-3.9 1.3a3 3 0 0 0-1.9 1.9l-1.3 3.9a1 1 0 0 1-1.9 0l-1.3-3.9a3 3 0 0 0-1.9-1.9l-3.9-1.3a1 1 0 0 1 0-1.9l3.9-1.3a3 3 0 0 0 1.9-1.9l1.3-3.9A1 1 0 0 1 10 3zm8-1a1 1 0 0 1 .95.68l.4 1.2.97.32a1 1 0 0 1 0 1.9l-.97.32-.4 1.2a1 1 0 0 1-1.9 0l-.4-1.2-.97-.32a1 1 0 0 1 0-1.9l.97-.32.4-1.2A1 1 0 0 1 18 2z"/></svg>{{ t('ai.title') }}</h3>
+            <button type="button" class="icon-btn panel-close-btn" :title="t('common.close')" :aria-label="t('common.close')" @click="panel = 'none'">×</button>
+          </div>
           <div v-if="!aiReady()" class="ai-setup">
             <p>{{ t('ai.setupHint') }}</p>
             <ol class="ai-steps">
@@ -4573,7 +4628,10 @@ onBeforeRouteLeave(async () => {
         </template>
 
         <template v-else>
-          <h3>{{ t('reader.searchInBook') }}</h3>
+          <div class="panel-head">
+            <h3>{{ t('reader.searchInBook') }}</h3>
+            <button type="button" class="icon-btn panel-close-btn" :title="t('common.close')" :aria-label="t('common.close')" @click="panel = 'none'">×</button>
+          </div>
           <form class="search-form" @submit.prevent="runSearch">
             <input v-model="searchQuery" class="input" type="search" :placeholder="t('reader.searchPlaceholder')" @keydown.enter="guardImeEnter" />
           </form>
@@ -5098,6 +5156,9 @@ onBeforeRouteLeave(async () => {
       @close="settingsOpen = false"
       @open-modes="settingsOpen = false; modes.openPanel()"
     />
+    <div v-if="!barsVisible && !loading && !error && !modes.progressActive.value" class="epub-edge-progress" aria-hidden="true">
+      <span :style="{ transform: `scaleX(${Math.max(0, Math.min(1, fraction))})` }" />
+    </div>
   </div>
 </template>
 
@@ -5306,42 +5367,107 @@ onBeforeRouteLeave(async () => {
 }
 .eink-quick-strip {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 12px;
+  flex-wrap: nowrap;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 2px;
+  padding: 2px 8px;
   border-top: 1px solid var(--border);
   background: var(--card);
   flex-basis: 100%;
 }
+.eink-quick-strip::-webkit-scrollbar {
+  display: none;
+}
 .eink-quick-btn {
+  flex: 0 0 auto;
   min-height: 40px;
-  padding: 4px 12px;
-  border: 1.5px solid currentColor;
-  background: var(--card);
+  padding: 4px 10px;
+  border: none;
+  background: transparent;
   color: var(--text);
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 .eink-quick-btn.active {
   background: var(--text);
   color: var(--bg);
+  font-weight: 700;
+}
+.eink-font-readout {
+  flex: 0 0 auto;
+  min-width: 24px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+.eink-quick-sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--border);
 }
 .eink-light-popover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   padding: 8px 12px;
   border-top: 1px solid var(--border);
   flex-basis: 100%;
+  box-shadow: none;
 }
-.eink-light-presets,
+.eink-light-presets {
+  display: inline-flex;
+  border: 1px solid var(--text);
+}
+.eink-light-presets button {
+  min-height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+}
+.eink-light-presets button:last-child {
+  border-right: none;
+}
 .eink-light-steppers {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+}
+.eink-light-label,
+.eink-light-pct {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+.eink-light-pct {
+  min-width: 34px;
+  text-align: right;
+  font-weight: 600;
+  color: var(--text);
+}
+.eink-light-gauge {
+  display: inline-block;
+  width: 56px;
+  height: 6px;
+  border: 1px solid var(--text);
+  background: var(--bg);
+}
+.eink-light-gauge > span {
+  display: block;
+  height: 100%;
+  background: var(--text);
 }
 .hl-row {
   display: flex;
@@ -5706,6 +5832,28 @@ onBeforeRouteLeave(async () => {
     padding-bottom: calc(16px + var(--footer-h) + var(--safe-bottom));
   }
 }
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.panel-head h3 {
+  margin-bottom: 0;
+  flex: 1;
+  min-width: 0;
+}
+.panel-close-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--text-2);
+}
 .panel h3 {
   font-family: var(--font-serif);
   font-size: 18px;
@@ -5736,21 +5884,29 @@ onBeforeRouteLeave(async () => {
 }
 .anno-item {
   display: flex;
-  gap: 8px;
-  padding: 8px;
-  border-radius: 6px;
+  gap: 10px;
+  padding: 12px 6px;
+  border-bottom: 1px solid var(--border);
   cursor: pointer;
   align-items: flex-start;
 }
 .anno-item:hover {
-  background: var(--bg);
+  background: var(--surface-2);
 }
 .anno-dot {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-strong);
+  margin-top: 2px;
+}
+.anno-dot:empty {
   width: 10px;
   height: 10px;
+  padding: 0;
   border-radius: 50%;
+  border: none;
   margin-top: 4px;
-  flex-shrink: 0;
 }
 .anno-body {
   flex: 1;
@@ -6739,6 +6895,86 @@ onBeforeRouteLeave(async () => {
     animation: none;
   }
 }
+.reader.eink-reduced-motion {
+  --brand: var(--text);
+  --brand-light: var(--surface-2);
+  --brand-soft: var(--surface-2);
+}
+.reader.eink-reduced-motion .card,
+.reader.eink-reduced-motion .panel,
+.reader.eink-reduced-motion .reader-more-menu,
+.reader.eink-reduced-motion .slide-bubble,
+.reader.eink-reduced-motion .jump-pop,
+.reader.eink-reduced-motion .jump-back {
+  box-shadow: none !important;
+  border-color: var(--text);
+}
+.reader.eink-reduced-motion .bar.top {
+  border-bottom: 1.5px solid var(--text);
+}
+.reader.eink-reduced-motion .bar.bottom {
+  border-top: 1.5px solid var(--text);
+}
+.reader.eink-reduced-motion .slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 28px;
+  background: transparent;
+}
+.reader.eink-reduced-motion .slider::-webkit-slider-runnable-track {
+  height: 2px;
+  background: var(--text);
+}
+.reader.eink-reduced-motion .slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -8px;
+  background: var(--card);
+  border: 2px solid var(--text);
+  border-radius: 0;
+}
+.reader.eink-reduced-motion .highlight-bar--eink {
+  border: 2px solid var(--text);
+  border-radius: 2px;
+  background: var(--card);
+}
+.reader.eink-reduced-motion .highlight-bar--eink .btn {
+  border-color: transparent;
+  background: transparent;
+  border-radius: 0;
+}
+.reader.eink-reduced-motion .highlight-bar--eink .btn:active {
+  background: var(--text);
+  color: var(--bg);
+}
+.reader.eink-reduced-motion .annotation-pop {
+  border: 2px solid var(--text);
+  border-radius: 2px;
+}
+.reader.eink-reduced-motion .quote {
+  font-family: var(--font-serif);
+  border-left: 2px solid var(--text);
+}
+.epub-edge-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--safe-bottom, 0px);
+  height: 2px;
+  z-index: 8;
+  background: transparent;
+  pointer-events: none;
+}
+.epub-edge-progress > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: currentColor;
+  opacity: 0.72;
+}
 .reader.eink-reduced-motion,
 .reader.eink-reduced-motion * {
   transition: none !important;
@@ -6765,13 +7001,13 @@ onBeforeRouteLeave(async () => {
   border-radius: var(--radius);
   background: transparent;
   color: var(--text-3);
-  opacity: 0.45;
+  opacity: 0.16;
   cursor: pointer;
 }
 .corner-bookmark-btn.is-bookmarked {
   opacity: 1;
-  color: var(--text);
-  background: var(--card);
+  color: var(--bg);
+  background: var(--text);
   border-color: var(--text);
 }
 .history-nav-group {

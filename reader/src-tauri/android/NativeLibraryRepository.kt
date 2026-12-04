@@ -483,14 +483,19 @@ internal class NativeLibraryRepository(
     }
 
     private fun annotations(payload: JSONObject): JSONObject {
-        filters(payload, setOf("query", "bookId", "offset", "limit", "filter"))
+        filters(payload, setOf("query", "bookId", "offset", "limit", "filter", "color", "sort"))
         val filter = if (payload.has("filter")) text(payload, "filter", 32) else "all"
         if (filter !in setOf("all", "thoughts", "highlights", "bookmarks")) fail("unsupported_filter")
+        val color = if (payload.has("color")) text(payload, "color", 32).lowercase(Locale.ROOT) else ""
+        if (color !in setOf("", "all", "yellow", "green", "blue", "red", "pink")) fail("unsupported_filter")
+        val sort = if (payload.has("sort")) text(payload, "sort", 32).lowercase(Locale.ROOT) else "newest"
+        if (sort !in setOf("newest", "oldest")) fail("unsupported_filter")
         val query = if (payload.has("query")) text(payload, "query", 4096).trim().lowercase(Locale.ROOT) else ""
         val args = if (payload.has("bookId")) listOf(text(payload, "bookId", 4096)) else emptyList()
+        val orderClause = if (sort == "oldest") " ORDER BY a.created_at ASC,a.id" else " ORDER BY a.created_at DESC,a.id"
         return page(
             payload,
-            ANNOTATION_SELECT + (if (args.isEmpty()) "" else " WHERE a.book_id=?") + " ORDER BY a.created_at DESC,a.id",
+            ANNOTATION_SELECT + (if (args.isEmpty()) "" else " WHERE a.book_id=?") + orderClause,
             args,
             ::annotationDto,
             null,
@@ -501,7 +506,16 @@ internal class NativeLibraryRepository(
                             (row[it] ?: "").lowercase(Locale.ROOT).contains(query)
                         }
                 val kind = row["kind"] ?: "highlight"
+                val rowColor = (row["color"] ?: "yellow").lowercase(Locale.ROOT)
+                val matchesColor =
+                    when {
+                        color.isEmpty() || color == "all" -> true
+                        kind == "bookmark" -> false
+                        color == "red" -> rowColor == "red" || rowColor == "pink"
+                        else -> rowColor == color
+                    }
                 matchesQuery &&
+                    matchesColor &&
                     when (filter) {
                         "thoughts" -> !(row["note"].isNullOrBlank())
                         "highlights" -> kind == "highlight"

@@ -53,23 +53,24 @@ defineEmits<{
   width: 100%;
   text-align: left;
   border: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
   border-inline-start: 3px solid transparent;
   background: none;
-  padding: 7px 10px;
-  border-radius: 6px;
-  font-size: 13px;
+  padding: 10px 12px;
+  border-radius: 0;
+  font-size: 13.5px;
   color: var(--text-2);
-  line-height: 1.5;
+  line-height: 1.55;
 }
 .toc-item:hover {
-  background: var(--bg);
+  background: var(--surface-2);
   color: var(--text);
 }
 .toc-item.active {
   font-weight: 700;
-  border-inline-start-color: currentColor;
-  background: var(--brand-light);
-  color: var(--brand);
+  border-inline-start-color: var(--text);
+  background: var(--surface-2);
+  color: var(--text);
 }
 .toc-item.disabled {
   cursor: default;

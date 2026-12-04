@@ -286,26 +286,96 @@ internal object NativeUi {
                 }
         }
 
+    fun outlinedActionButton(
+        context: Context,
+        label: String,
+        ink: Int,
+        background: Int,
+        click: () -> Unit,
+    ): Button =
+        button(context, label, ink, background, click).apply {
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            minHeight = dp(context, 44)
+            minimumHeight = dp(context, 44)
+            minWidth = dp(context, 64)
+            minimumWidth = dp(context, 64)
+            setPadding(dp(context, 14), dp(context, 6), dp(context, 14), dp(context, 6))
+            val normal =
+                android.graphics.drawable.LayerDrawable(arrayOf(shape(context, background, outlined = true))).apply {
+                    setLayerInset(0, 0, dp(context, 4), 0, dp(context, 4))
+                }
+            val focused =
+                android.graphics.drawable.LayerDrawable(
+                    arrayOf(shape(context, background).apply { setStroke(dp(context, 2), ink) }),
+                ).apply {
+                    setLayerInset(0, 0, dp(context, 4), 0, dp(context, 4))
+                }
+            val pressed =
+                android.graphics.drawable.LayerDrawable(
+                    arrayOf(
+                        GradientDrawable().apply {
+                            setColor(ink)
+                            setStroke(dp(context, 2), ink)
+                            cornerRadius = 0f
+                        },
+                    ),
+                ).apply {
+                    setLayerInset(0, 0, dp(context, 4), 0, dp(context, 4))
+                }
+            val disabledDrawable =
+                android.graphics.drawable.LayerDrawable(arrayOf(hairlineShape(context, background, false))).apply {
+                    setLayerInset(0, 0, dp(context, 4), 0, dp(context, 4))
+                }
+            this.background =
+                StateListDrawable().apply {
+                    addState(intArrayOf(-android.R.attr.state_enabled), disabledDrawable)
+                    addState(intArrayOf(android.R.attr.state_pressed), pressed)
+                    addState(intArrayOf(android.R.attr.state_focused), focused)
+                    addState(intArrayOf(), normal)
+                }
+        }
+
+    fun railSeparator(
+        context: Context,
+        background: Int,
+        heightDp: Int = 16,
+    ): View =
+        View(context).apply {
+            setBackgroundColor(divider(background))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams =
+                LinearLayout.LayoutParams(dp(context, 1), dp(context, heightDp)).apply {
+                    marginStart = dp(context, 6)
+                    marginEnd = dp(context, 6)
+                }
+        }
+
+    fun bottomRuleBackground(
+        context: Context,
+        background: Int,
+        ruleColor: Int = divider(background),
+        ruleHeightDp: Int = 1,
+    ): Drawable {
+        val fill = shape(context, background, false).apply { cornerRadius = 0f }
+        val rule = GradientDrawable().apply { setColor(ruleColor) }
+        return android.graphics.drawable.LayerDrawable(arrayOf(fill, rule)).apply {
+            setLayerHeight(1, dp(context, ruleHeightDp))
+            setLayerGravity(1, Gravity.BOTTOM)
+        }
+    }
+
+    fun editorialSearchBackground(
+        context: Context,
+        background: Int,
+    ): Drawable = bottomRuleBackground(context, background, border(background), 1)
+
     fun bookRowBackground(
         context: Context,
         background: Int,
+        @Suppress("UNUSED_PARAMETER")
         reading: Boolean,
     ): Drawable {
-        val ink = if (Color.red(background) > 128) Color.BLACK else Color.WHITE
-        if (reading) {
-            return StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_focused), shape(context, background).apply { setStroke(dp(context, 2), ink) })
-                addState(intArrayOf(android.R.attr.state_selected), shape(context, background).apply { setStroke(dp(context, 2), ink) })
-                addState(
-                    intArrayOf(android.R.attr.state_pressed),
-                    shape(context, background).apply {
-                        setColor(activeSubtle(background))
-                        setStroke(dp(context, 2), ink)
-                    },
-                )
-                addState(intArrayOf(), hairlineShape(context, background, false))
-            }
-        }
         val fill = shape(context, background, false).apply { cornerRadius = 0f }
         val line = GradientDrawable().apply { setColor(divider(background)) }
         val normal =
@@ -319,13 +389,7 @@ internal object NativeUi {
                 shape(context, background).apply {
                     setStroke(
                         dp(context, 2),
-                        if (Color.red(background) >
-                            128
-                        ) {
-                            Color.BLACK
-                        } else {
-                            Color.WHITE
-                        },
+                        if (Color.red(background) > 128) Color.BLACK else Color.WHITE,
                     )
                 },
             )
@@ -334,13 +398,7 @@ internal object NativeUi {
                 shape(context, background).apply {
                     setStroke(
                         dp(context, 2),
-                        if (Color.red(background) >
-                            128
-                        ) {
-                            Color.BLACK
-                        } else {
-                            Color.WHITE
-                        },
+                        if (Color.red(background) > 128) Color.BLACK else Color.WHITE,
                     )
                 },
             )
@@ -717,6 +775,137 @@ internal object NativeUi {
         }
     }
 
+    fun styleEditorialTab(
+        view: Button,
+        selected: Boolean,
+        ink: Int,
+        background: Int,
+    ) {
+        val context = view.context
+        view.isSelected = selected
+        view.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        view.minWidth = dp(context, 44)
+        view.minimumWidth = dp(context, 44)
+        view.minHeight = dp(context, 44)
+        view.minimumHeight = dp(context, 44)
+        view.setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 10))
+        view.setTextColor(
+            android.content.res.ColorStateList(
+                arrayOf(
+                    intArrayOf(-android.R.attr.state_enabled),
+                    intArrayOf(android.R.attr.state_pressed),
+                    intArrayOf(),
+                ),
+                intArrayOf(disabled(background), ink, if (selected) ink else secondary(background)),
+            ),
+        )
+        val baseDrawable: Drawable =
+            if (selected) {
+                val fill = GradientDrawable().apply { setColor(Color.TRANSPARENT) }
+                val bar = GradientDrawable().apply { setColor(ink) }
+                android.graphics.drawable.LayerDrawable(arrayOf(fill, bar)).apply {
+                    setLayerHeight(1, dp(context, 3))
+                    setLayerGravity(1, Gravity.BOTTOM)
+                    setLayerInsetStart(1, dp(context, 6))
+                    setLayerInsetEnd(1, dp(context, 6))
+                }
+            } else {
+                android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+            }
+        view.background =
+            StateListDrawable().apply {
+                addState(
+                    intArrayOf(android.R.attr.state_pressed),
+                    GradientDrawable().apply { setColor(mutedSurface(background)) },
+                )
+                addState(
+                    intArrayOf(android.R.attr.state_focused),
+                    shape(context, background).apply { setStroke(dp(context, 2), ink) },
+                )
+                addState(intArrayOf(), baseDrawable)
+            }
+    }
+
+    fun styleEditorialRailItem(
+        view: Button,
+        active: Boolean,
+        ink: Int,
+        background: Int,
+    ) {
+        val context = view.context
+        view.isSelected = active
+        view.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+        view.minWidth = 0
+        view.minimumWidth = 0
+        view.minHeight = dp(context, 42)
+        view.minimumHeight = dp(context, 42)
+        view.setPadding(dp(context, 10), dp(context, 6), dp(context, 10), dp(context, 6))
+        if (active) {
+            view.setTextColor(
+                android.content.res.ColorStateList(
+                    arrayOf(
+                        intArrayOf(-android.R.attr.state_enabled),
+                        intArrayOf(android.R.attr.state_pressed),
+                        intArrayOf(),
+                    ),
+                    intArrayOf(disabled(background), ink, surface(background)),
+                ),
+            )
+            val activePill =
+                android.graphics.drawable.LayerDrawable(
+                    arrayOf(
+                        GradientDrawable().apply {
+                            setColor(ink)
+                            cornerRadius = 0f
+                        },
+                    ),
+                ).apply {
+                    setLayerInset(0, 0, dp(context, 5), 0, dp(context, 5))
+                }
+            val pressedBox =
+                android.graphics.drawable.LayerDrawable(
+                    arrayOf(
+                        GradientDrawable().apply {
+                            setColor(surface(background))
+                            setStroke(dp(context, 2), ink)
+                            cornerRadius = 0f
+                        },
+                    ),
+                ).apply {
+                    setLayerInset(0, 0, dp(context, 5), 0, dp(context, 5))
+                }
+            view.background =
+                StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_pressed), pressedBox)
+                    addState(intArrayOf(android.R.attr.state_focused), activePill)
+                    addState(intArrayOf(), activePill)
+                }
+        } else {
+            view.setTextColor(
+                android.content.res.ColorStateList(
+                    arrayOf(
+                        intArrayOf(-android.R.attr.state_enabled),
+                        intArrayOf(android.R.attr.state_pressed),
+                        intArrayOf(),
+                    ),
+                    intArrayOf(disabled(background), ink, ink),
+                ),
+            )
+            view.background =
+                StateListDrawable().apply {
+                    addState(
+                        intArrayOf(android.R.attr.state_pressed),
+                        GradientDrawable().apply { setColor(mutedSurface(background)) },
+                    )
+                    addState(
+                        intArrayOf(android.R.attr.state_focused),
+                        shape(context, background).apply { setStroke(dp(context, 2), ink) },
+                    )
+                    addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+                }
+        }
+    }
+
     fun section(
         context: Context,
         label: String,
@@ -1069,6 +1258,13 @@ internal class NativeBookActions(
             )
         orientation = if (vertical) VERTICAL else HORIZONTAL
         gravity = Gravity.CENTER
+        for (i in 1 until childCount) {
+            val child = getChildAt(i)
+            (child.layoutParams as? LayoutParams)?.apply {
+                marginStart = if (vertical) 0 else NativeUi.dp(context, 8)
+                topMargin = if (vertical) NativeUi.dp(context, 6) else 0
+            }
+        }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 }

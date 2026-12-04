@@ -952,6 +952,27 @@ const pdfContrast = ref<'normal' | 'dark' | 'bleach'>(loadPdfContrast())
 watch(pdfContrast, value => {
   try { localStorage.setItem(pdfContrastKey, value) } catch { /* ignore */ }
 })
+const pdfContrastLabel = computed(() => {
+  if (settings.language === 'en') {
+    return pdfContrast.value === 'dark' ? 'Darken' : pdfContrast.value === 'bleach' ? 'Bleach' : 'Normal'
+  }
+  return pdfContrast.value === 'dark' ? '加黑' : pdfContrast.value === 'bleach' ? '漂白' : '原版'
+})
+function cyclePdfContrast() {
+  pdfContrast.value = pdfContrast.value === 'normal' ? 'dark' : pdfContrast.value === 'dark' ? 'bleach' : 'normal'
+}
+const formatPdfClock = () => {
+  try {
+    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  } catch {
+    return ''
+  }
+}
+const pdfClock = ref(formatPdfClock())
+const pdfClockTimer = setInterval(() => {
+  const next = formatPdfClock()
+  if (next && next !== pdfClock.value) pdfClock.value = next
+}, 30000)
 
 function pickZoom(z: PdfZoom) {
   zoomMenu.value = false
@@ -2021,6 +2042,7 @@ async function activatePdfSearchHit(index: number) {
 
 async function runPdfSearch() {
   clearTimeout(pdfSearchTimer)
+  clearInterval(pdfClockTimer)
   const query = pdfSearchQuery.value.trim()
   const needle = querySearchUnits(query)
   const session = ++pdfSearchSession
@@ -2065,6 +2087,7 @@ async function runPdfSearch() {
 
 function schedulePdfSearch() {
   clearTimeout(pdfSearchTimer)
+  clearInterval(pdfClockTimer)
   pdfSearchSession++
   if (!pdfSearchQuery.value.trim()) {
     pdfSearchResults.value = []
@@ -2104,6 +2127,7 @@ function openPdfSearch() {
 
 function closePdfSearch() {
   clearTimeout(pdfSearchTimer)
+  clearInterval(pdfClockTimer)
   pdfSearchSession++
   pdfSearchOpen.value = false
   pdfSearchRunning.value = false
@@ -2111,6 +2135,7 @@ function closePdfSearch() {
 
 function dismissPdfSearchStepper() {
   clearTimeout(pdfSearchTimer)
+  clearInterval(pdfClockTimer)
   pdfSearchSession++
   pdfSearchOpen.value = false
   pdfSearchRunning.value = false
@@ -4059,6 +4084,7 @@ onBeforeUnmount(() => {
   clearTimeout(resizeTimer)
   clearTimeout(wheelPageReset)
   clearTimeout(pdfSearchTimer)
+  clearInterval(pdfClockTimer)
   clearTouchSelPending()
   pdfSearchSession++
   thumbnailObserver?.disconnect()
@@ -4131,14 +4157,6 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="einkRuntime" class="eink-quick-strip" role="toolbar" aria-label="墨水屏快捷控制">
-        <button type="button" class="eink-quick-btn" @click="onyxEpd.repaint('gc')">全刷</button>
-        <button
-          v-if="frontLightState.supported"
-          type="button"
-          class="eink-quick-btn"
-          :class="{ active: pdfQuickLightOpen }"
-          @click="frontLightState = onyxFrontLight.refresh(); pdfQuickLightOpen = !pdfQuickLightOpen"
-        >前光</button>
         <button
           type="button"
           class="eink-quick-btn"
@@ -4156,26 +4174,47 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="eink-quick-btn"
+          :class="{ active: pdfContrast !== 'normal' }"
+          @click="cyclePdfContrast"
+        >{{ pdfContrastLabel }}</button>
+        <span class="eink-quick-sep" aria-hidden="true" />
+        <button
+          type="button"
+          class="eink-quick-btn"
           :class="{ active: scribbleEnabled }"
           :aria-pressed="scribbleEnabled"
           @click="scribbleEnabled = !scribbleEnabled"
         >手写</button>
+        <span class="eink-quick-sep" aria-hidden="true" />
+        <button
+          v-if="frontLightState.supported"
+          type="button"
+          class="eink-quick-btn"
+          :class="{ active: pdfQuickLightOpen }"
+          @click="frontLightState = onyxFrontLight.refresh(); pdfQuickLightOpen = !pdfQuickLightOpen"
+        >前光</button>
+        <button type="button" class="eink-quick-btn" @click="onyxEpd.repaint('gc')">全刷</button>
       </div>
       <div v-if="einkRuntime && pdfQuickLightOpen && frontLightState.supported" class="eink-light-popover card">
         <div class="eink-light-presets">
-          <button type="button" class="eink-quick-btn" @click="applyPdfLightPreset('daylight')">日间</button>
-          <button type="button" class="eink-quick-btn" @click="applyPdfLightPreset('eyecare')">护眼</button>
-          <button type="button" class="eink-quick-btn" @click="applyPdfLightPreset('night')">夜间</button>
-          <button type="button" class="eink-quick-btn" @click="applyPdfLightPreset('off')">关闭</button>
+          <button type="button" @click="applyPdfLightPreset('daylight')">日间</button>
+          <button type="button" @click="applyPdfLightPreset('eyecare')">护眼</button>
+          <button type="button" @click="applyPdfLightPreset('night')">夜间</button>
+          <button type="button" @click="applyPdfLightPreset('off')">关闭</button>
         </div>
         <div class="eink-light-steppers">
-          <span>冷光 {{ frontLightState.cold }}%</span>
+          <span class="eink-light-label">冷光</span>
           <button type="button" class="eink-quick-btn" @click="stepPdfLight('cold', -10)">−</button>
+          <span class="eink-light-gauge" aria-hidden="true"><span :style="{ width: `${Math.max(0, Math.min(100, frontLightState.cold))}%` }" /></span>
           <button type="button" class="eink-quick-btn" @click="stepPdfLight('cold', 10)">+</button>
+          <span class="eink-light-pct">{{ frontLightState.cold }}%</span>
           <template v-if="frontLightState.ctmSupported">
-            <span>暖光 {{ frontLightState.warm }}%</span>
+            <span class="eink-quick-sep" aria-hidden="true" />
+            <span class="eink-light-label">暖光</span>
             <button type="button" class="eink-quick-btn" @click="stepPdfLight('warm', -10)">−</button>
+            <span class="eink-light-gauge" aria-hidden="true"><span :style="{ width: `${Math.max(0, Math.min(100, frontLightState.warm))}%` }" /></span>
             <button type="button" class="eink-quick-btn" @click="stepPdfLight('warm', 10)">+</button>
+            <span class="eink-light-pct">{{ frontLightState.warm }}%</span>
           </template>
         </div>
       </div>
@@ -4272,7 +4311,7 @@ onBeforeUnmount(() => {
         </div>
         <span class="toolbar-sep" />
 
-        <div class="toolbar-group toolbar-page">
+        <div v-if="!einkRuntime" class="toolbar-group toolbar-page">
           <button class="icon-btn" :title="t('reader.prevPage')" :disabled="atFirstPage" @click="prevPage">
             <AppIcon name="back" /><span>{{ t('reader.prevPage') }}</span>
           </button>
@@ -4284,7 +4323,7 @@ onBeforeUnmount(() => {
             <AppIcon name="next" /><span>{{ t('reader.nextPage') }}</span>
           </button>
         </div>
-        <span class="toolbar-sep" />
+        <span v-if="!einkRuntime" class="toolbar-sep" />
 
         <div class="toolbar-group toolbar-zoom">
           <template v-if="pdfLayout === 'original'">
@@ -4380,6 +4419,7 @@ onBeforeUnmount(() => {
         <span class="toolbar-spacer" />
         <div class="toolbar-group toolbar-end">
           <button
+            v-if="!einkRuntime"
             class="icon-btn"
             :class="{ 'icon-active': scribbleEnabled }"
             :title="t('reader.scribble')"
@@ -4614,9 +4654,15 @@ onBeforeUnmount(() => {
           @pointerdown.stop
           @click.stop="pdfBarsVisible = true"
         >
-          <span>{{ currentPage }} / {{ pageCount }} · {{ Math.round((currentPage / Math.max(1, pageCount)) * 100) }}%</span>
-          <span v-if="activeAcademicQuadLabel">· {{ activeAcademicQuadLabel }}</span>
-          <span v-if="chapterTitleForPage(currentPage)" class="pdf-mini-chapter">· {{ chapterTitleForPage(currentPage) }}</span>
+          <span class="pdf-mini-chapter">{{ chapterTitleForPage(currentPage) || meta?.title || '' }}</span>
+          <span class="pdf-mini-right">
+            <span>{{ currentPage }} / {{ pageCount }} · {{ Math.round((currentPage / Math.max(1, pageCount)) * 100) }}%</span>
+            <span v-if="activeAcademicQuadLabel">· {{ activeAcademicQuadLabel }}</span>
+            <span v-if="pdfClock">· {{ pdfClock }}</span>
+          </span>
+          <span class="pdf-folio-progress" aria-hidden="true">
+            <span :style="{ transform: `scaleX(${Math.max(0, Math.min(1, currentPage / Math.max(1, pageCount)))})` }" />
+          </span>
         </button>
         <div
           v-if="!pdfSearchOpen && pdfSearchResults.length && pdfSearchActive >= 0"
@@ -6601,40 +6647,96 @@ onBeforeUnmount(() => {
 }
 .eink-quick-strip {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 12px;
+  flex-wrap: nowrap;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 2px;
+  padding: 2px 8px;
   border-top: 1px solid var(--border, #bbbbbb);
   background: var(--card, #ffffff);
 }
+.eink-quick-strip::-webkit-scrollbar {
+  display: none;
+}
 .eink-quick-btn {
+  flex: 0 0 auto;
   min-height: 40px;
-  padding: 4px 12px;
-  border: 1.5px solid currentColor;
-  background: var(--card, #ffffff);
+  padding: 4px 10px;
+  border: none;
+  background: transparent;
   color: var(--text, #111111);
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 .eink-quick-btn.active {
   background: var(--text, #000000);
   color: var(--bg, #ffffff);
+  font-weight: 700;
+}
+.eink-quick-sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--border, #bbbbbb);
 }
 .eink-light-popover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   padding: 8px 12px;
   border-top: 1px solid var(--border, #bbbbbb);
+  box-shadow: none;
 }
-.eink-light-presets,
+.eink-light-presets {
+  display: inline-flex;
+  border: 1px solid var(--text, #000000);
+}
+.eink-light-presets button {
+  min-height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-right: 1px solid var(--border, #bbbbbb);
+  background: transparent;
+  color: var(--text, #000000);
+  font-size: 12.5px;
+}
+.eink-light-presets button:last-child {
+  border-right: none;
+}
 .eink-light-steppers {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+}
+.eink-light-label,
+.eink-light-pct {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+.eink-light-pct {
+  min-width: 34px;
+  text-align: right;
+  font-weight: 600;
+  color: var(--text);
+}
+.eink-light-gauge {
+  display: inline-block;
+  width: 56px;
+  height: 6px;
+  border: 1px solid var(--text);
+  background: var(--bg);
+}
+.eink-light-gauge > span {
+  display: block;
+  height: 100%;
+  background: var(--text);
 }
 .pdf-ai-dock {
   flex: 0 0 min(400px, 38%);
@@ -7451,37 +7553,62 @@ onBeforeUnmount(() => {
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-3);
-  opacity: 0.48;
+  opacity: 0.16;
   cursor: pointer;
 }
 .pdf-corner-bookmark.is-bookmarked {
   opacity: 1;
-  color: var(--text);
-  background: var(--card);
+  color: var(--bg);
+  background: var(--text);
   border-color: var(--text);
 }
 .pdf-mini-status {
   position: fixed;
-  left: 12px;
-  bottom: max(8px, var(--lr-safe-bottom));
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 26;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: calc(100vw - 96px);
-  padding: 6px 10px;
-  border: 1px solid var(--border-strong);
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
+  padding: 4px max(14px, var(--lr-safe-right)) calc(5px + var(--lr-safe-bottom, 0px)) max(14px, var(--lr-safe-left));
+  border: none;
+  border-top: 1px solid var(--border);
   background: var(--card);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .pdf-mini-chapter {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-align: left;
+}
+.pdf-mini-right {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pdf-folio-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--lr-safe-bottom, 0px);
+  height: 2px;
+  pointer-events: none;
+}
+.pdf-folio-progress > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: var(--text);
+  opacity: 0.72;
 }
 .pdf-search-stepper {
   position: absolute;
@@ -7593,6 +7720,56 @@ onBeforeUnmount(() => {
 .paper.lr-eink .zoom-layout-chip,
 .paper.lr-eink .zoom-item {
   min-height: 48px;
+}
+.paper.eink-reduced-motion {
+  --brand: var(--text);
+  --brand-light: var(--surface-2);
+  --brand-soft: var(--surface-2);
+}
+.paper.eink-reduced-motion .card,
+.paper.eink-reduced-motion .sel-bar,
+.paper.eink-reduced-motion .reader-more-menu,
+.paper.eink-reduced-motion .zoom-menu,
+.paper.eink-reduced-motion .anno-pop,
+.paper.eink-reduced-motion .sel-tr,
+.paper.eink-reduced-motion .back-pill {
+  box-shadow: none !important;
+  border-color: var(--text);
+}
+.paper.eink-reduced-motion.is-fullscreen .paper-split,
+.paper.eink-reduced-motion.is-fullscreen .pane-left,
+.paper.eink-reduced-motion.is-fullscreen .paged-box {
+  background: var(--bg);
+}
+.paper.eink-reduced-motion .pdf-toolbar {
+  border-bottom: 1.5px solid var(--text);
+}
+.paper.eink-reduced-motion .pdf-bottom-bar {
+  border-top: 1.5px solid var(--text);
+}
+.paper.eink-reduced-motion .pdf-bottom-scrub {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 28px;
+  background: transparent;
+}
+.paper.eink-reduced-motion .pdf-bottom-scrub::-webkit-slider-runnable-track {
+  height: 2px;
+  background: var(--text);
+}
+.paper.eink-reduced-motion .pdf-bottom-scrub::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -8px;
+  background: var(--card);
+  border: 2px solid var(--text);
+  border-radius: 0;
+}
+.paper.eink-reduced-motion .anno-pop .quote {
+  font-family: var(--font-serif);
+  border-left: 2px solid var(--text);
 }
 .paper.eink-reduced-motion,
 .paper.eink-reduced-motion * {

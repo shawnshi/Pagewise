@@ -4,24 +4,36 @@
 
 # 知页阅读器 · Pagewise
 
-面向文石（Onyx BOOX）Android 墨水屏设备的本地阅读应用。当前版本为 **2.8.3**，Android 版本码为 **2008003**。
+面向文石（Onyx BOOX）Android 墨水屏设备的本地阅读应用。当前版本为 **2.8.4**，Android 版本码为 **2008004**。
 
 项目专为 BOOX Android 设备设计与调优。浏览器仅用于前端组件开发与单元测试，不提供桌面、iOS 或 PWA 发行版。
 
 ## 当前状态
 
-2.8.3 已在 **Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 上完成构建、覆盖安装与真机页签切换/设置统计交互核验：
+2.8.4 已在 **Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 上完成真机升级部署，并对藏书、正在阅读、全部笔记及 EPUB/PDF 阅读器完成了逐屏像素核验：
 
 | 变体 | 桌面显示名称 | 包名 | 下载 |
 |---|---|---|---|
-| Release | 知页 | `io.pagewise.reader` | [Pagewise-2.8.3-release.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.3/Pagewise-2.8.3-release.apk) |
-| Debug | 知页 2.8.3 测试版 | `io.pagewise.reader.debug` | [Pagewise-2.8.3-debug.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.3/Pagewise-2.8.3-debug.apk) |
+| Release | 知页 | `io.pagewise.reader` | [Pagewise-2.8.4-release.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.4/Pagewise-2.8.4-release.apk) |
+| Debug | 知页 2.8.4 测试版 | `io.pagewise.reader.debug` | [Pagewise-2.8.4-debug.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.4/Pagewise-2.8.4-debug.apk) |
 
 ### 校验信息 (SHA-256)
-- **Release APK (`Pagewise-2.8.3-release.apk`)**:
-  `e7a2ca7da37ac25e71f03597602e9205579199877e0f6794914cc4a721ae55a8`
-- **Debug APK (`Pagewise-2.8.3-debug.apk`)**:
-  `3aed4ee3ebbd53a4c0ea3d3116f1f95e466ecd5b5365536f317417200e7e88eb`
+- **Release APK (`Pagewise-2.8.4-release.apk`)**:
+  `2d3d13839cd03f4cfd5ab5674eb9f936b6fd6d331bc78ae8f06f55bdb1d16481`
+- **Debug APK (`Pagewise-2.8.4-debug.apk`)**:
+  `29ca003a4277e236bf7e9100ead82dab62b1aaeedf08e9a63818ef61f989636e`
+
+### 2.8.4 核心演进：极简纸感视觉体系与阅读 / 书库 / 笔记 10x 设计跃迁
+
+1. **藏书 / 正在阅读 / 全部笔记原生极简纸感重构**：
+   - **去方框化标签与单行细线导轨**：在 `NativeUi` 新增 `styleEditorialTab`、`styleEditorialRailItem`、`railSeparator`、`bottomRuleBackground`、`editorialSearchBackground` 与 `outlinedActionButton`；分类与状态页签回归无框基线排版，控制条收敛为单行横向细线导轨，消除高边框方块堆叠；
+   - **纯净封面与克制动作层级**：移除贴在封面左上角的黑底格式贴纸，修复 `NativeBookActions` 中「继续阅读」与「笔记」按钮零间隙粘连问题，行内主按钮改用克制描边样式；`正在阅读` 去除重复状态汇总、`上次聚焦` 横幅及冗余的 `1/1` 底部分页条；
+   - **纸质读书札记笔记流**：`全部笔记` 顶部收拢统计与导出/跨书矩阵入口至「更多操作」；支持按色标（重点 / 核心 / 概念 / 存疑）与时间顺序筛选，卡片内提供一键复制与色标直切，并移除四边黑框围栏与灰底矩形块，以 `3dp` 墨线标尺与眉批排版重塑摘录阅读体验。
+2. **EPUB / PDF 墨水屏阅读舞台 10x 排版与操控升级**：
+   - **印刷级眉脚与极简快捷条**：`ReaderView` 精细化页眉书名/章节信息及实时时钟，顶部 2px 边缘阅读进度线，快捷控制条展示实时字号读数（`A− 30 A+ | 行距 | 双栏 | 手写 | 伴读 | 前光 | 全刷`），全面切换纯黑白 E-Ink 光学色板；
+   - **PDF 阅读与对比度控制台**：`PdfReaderView` 在快捷条内嵌 3 档扫描对比度循环（原版 / 加黑 / 漂白）、全宽页脚 folio 进度线及扁平 E-Ink 滑块，`TocList` 优化细线分隔与目录高亮标尺。
+3. **工程契约与真机核验**：
+   - 新增 Phase E–G 契约测试至 `test-ux-10x-contracts.mjs`，10 组原生/UX 回归测试合计 **130 项全部通过**；并通过 `check-release.mjs` 版本一致性校验。
 
 ### 2.8.3 核心演进：消除设置页导航锁死与统计/设置 10x 体验升级
 
