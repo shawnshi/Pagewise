@@ -325,3 +325,35 @@ test('Phase G (Native Editorial Design System 10x): borderless underline tabs, s
     'NativePagesController.kt noteRow must not wrap entries in boxed NativeUi.card',
   )
 })
+
+test('Phase H (Reading Statistics Editorial Design 10x): underline tabs, broadsheet KPIs, 7-day visual bars, Tufte DailyBars & full-width heatmap', () => {
+  const statsUiKt = read('src-tauri/android/NativeStatsSettingsUi.kt')
+  for (const token of [
+    'fun editorialSection(',
+    'fun editorialKpiCell(',
+    'fun editorialMetricHero(',
+  ]) {
+    assert.ok(statsUiKt.includes(token), `NativeStatsSettingsUi.kt missing ${token}`)
+  }
+
+  const statsKt = read('src-tauri/android/NativeStatsPanel.kt')
+  for (const token of [
+    'NativeUi.styleEditorialTab(',
+    'NativeUi.styleEditorialRailItem(',
+    'ui.editorialSection(',
+    'ui.editorialKpiCell(',
+    'ui.editorialMetricHero(',
+    'leftLabelWidthPx(',
+    'compactDuration(',
+  ]) {
+    assert.ok(statsKt.includes(token), `NativeStatsPanel.kt missing ${token}`)
+  }
+
+  const ctrlKt = read('src-tauri/android/NativePagesController.kt')
+  const barsStart = ctrlKt.indexOf('private inner class DailyBars(')
+  const barsEnd = ctrlKt.indexOf('private fun clearSectionScrollListener(', barsStart)
+  assert.ok(barsStart >= 0 && barsEnd > barsStart, 'NativePagesController.kt must define DailyBars')
+  const barsBlock = ctrlKt.slice(barsStart, barsEnd)
+  assert.ok(barsBlock.includes('NativeUi.divider('), 'DailyBars must render subtle E-Ink reference gridlines')
+  assert.ok(barsBlock.includes('dp(26).toFloat()'), 'DailyBars must clamp bar width for proportional clarity')
+})

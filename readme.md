@@ -4,24 +4,38 @@
 
 # 知页阅读器 · Pagewise
 
-面向文石（Onyx BOOX）Android 墨水屏设备的本地阅读应用。当前版本为 **2.8.4**，Android 版本码为 **2008004**。
+面向文石（Onyx BOOX）Android 墨水屏设备的本地阅读应用。当前版本为 **2.8.5**，Android 版本码为 **2008005**。
 
 项目专为 BOOX Android 设备设计与调优。浏览器仅用于前端组件开发与单元测试，不提供桌面、iOS 或 PWA 发行版。
 
 ## 当前状态
 
-2.8.4 已在 **Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 上完成真机升级部署，并对藏书、正在阅读、全部笔记及 EPUB/PDF 阅读器完成了逐屏像素核验：
+2.8.5 已完成构建与全量 131 项回归验证，核心「阅读统计」三大视图已于 **Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 完成逐屏像素实测核验：
 
 | 变体 | 桌面显示名称 | 包名 | 下载 |
 |---|---|---|---|
-| Release | 知页 | `io.pagewise.reader` | [Pagewise-2.8.4-release.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.4/Pagewise-2.8.4-release.apk) |
-| Debug | 知页 2.8.4 测试版 | `io.pagewise.reader.debug` | [Pagewise-2.8.4-debug.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.4/Pagewise-2.8.4-debug.apk) |
+| Release | 知页 | `io.pagewise.reader` | [Pagewise-2.8.5-release.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.5/Pagewise-2.8.5-release.apk) |
+| Debug | 知页 2.8.5 测试版 | `io.pagewise.reader.debug` | [Pagewise-2.8.5-debug.apk](https://github.com/shawnshi/Pagewise/releases/download/v2.8.5/Pagewise-2.8.5-debug.apk) |
 
 ### 校验信息 (SHA-256)
-- **Release APK (`Pagewise-2.8.4-release.apk`)**:
-  `2d3d13839cd03f4cfd5ab5674eb9f936b6fd6d331bc78ae8f06f55bdb1d16481`
-- **Debug APK (`Pagewise-2.8.4-debug.apk`)**:
-  `29ca003a4277e236bf7e9100ead82dab62b1aaeedf08e9a63818ef61f989636e`
+- **Release APK (`Pagewise-2.8.5-release.apk`)**:
+  `604e9177fa94fc64b426b01d8bf19bb79d8e6a930506fe741f799b7628b3dd0c`
+- **Debug APK (`Pagewise-2.8.5-debug.apk`)**:
+  `f10197d2b85fcf4b9bdf1aac03d725fa6c0341a9b58666f29c3919cfc9048f78`
+
+### 2.8.5 核心演进：阅读统计 10x 极简纸感视觉与数据可视化升级
+
+1. **排版与无框 KPI 体系**：
+   - 在 `NativeStatsSettingsUi` 新增 `editorialMetricHero`（`44f` 衬线主指标 + 紧凑单位缩放）、`editorialSection`（全宽纯纸分区 + `1dp` 顶部分割线与右侧摘要）及 `editorialKpiCell`（无四边框 + `1dp` 右侧垂直细线分隔）；
+   - `NativeStatsPanel` 顶部 `概览 / 趋势 / 年历` 改用 `NativeUi.styleEditorialTab` 基线下划线页签，并将「ⓘ 如何计时」并入同一行右侧文字按钮。
+2. **概览全宽板式与 7 日阅读节奏图**：
+   - 弃用左松右挤的 2:1 栅格，改为 3 段全宽版面——① 今日主指标、目标徽标与单行快捷目标导轨（`每日目标 ▾ | 15m · 30m · 45m · 60m`）+ `3dp` 左墨线「继续阅读」横幅；② 7 日等宽竖条对比图（含目标阈值线与底部基线）；③ 4 栏/2×2 自适应阅读档案与「读得最久」直达行。
+3. **趋势与 `DailyBars` 印刷级柱状图**：
+   - 期段与类型筛选项整合为单行细线导轨；`DailyBars` 新增最高值/半值水平网格参考线、极值柱顶数字注记、零读日基线刻度及限宽居中柱条；本期书目排行与逐日记录去除外围套框。
+4. **年历全宽热力图与双行月历**：
+   - `YearHeatmap` 左侧补齐周几标尺（`一 / 三 / 五 / 日`），格尺寸动态自适应铺满宽屏并随切片自动算高；月历每格直显日期与阅读时长（如 `1m`、`16m`），修复首周空白占位格导致第 2–5 周日历行坍缩问题。
+5. **工程契约与测试闭环**：
+   - 在 `test-ux-10x-contracts.mjs` 新增 Phase H 契约测试，全部 10 组回归测试合计 **131 项通过**，并通过 `check-release.mjs` 版本一致性校验。
 
 ### 2.8.4 核心演进：极简纸感视觉体系与阅读 / 书库 / 笔记 10x 设计跃迁
 

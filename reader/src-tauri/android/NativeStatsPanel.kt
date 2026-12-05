@@ -101,6 +101,17 @@ internal class NativeStatsPanel(
         if (!closed && !saving) action()
     }
 
+    private fun compactDuration(seconds: Double): String {
+        val whole = seconds.toLong().coerceAtLeast(0L)
+        val mins = whole / 60L
+        return when {
+            whole <= 0L -> "0s"
+            whole < 60L -> "${whole}s"
+            mins >= 60L -> "${mins / 60L}h${mins % 60L}m"
+            else -> "${mins}m"
+        }
+    }
+
     private fun duration(seconds: Double): String {
         val whole = seconds.toLong().coerceAtLeast(0)
         val minutes = whole / 60
@@ -188,15 +199,6 @@ internal class NativeStatsPanel(
         repaint()
     }
 
-    private fun controls(
-        parent: LinearLayout,
-        values: List<Pair<String, () -> Unit>>,
-    ) {
-        val row = NativeActionFlow(activity)
-        values.forEach { (title, action) -> row.addView(button(title, action)) }
-        parent.addView(row)
-    }
-
     private fun recoveryEntry() {
         val row =
             NativeActionFlow(activity).apply {
@@ -216,48 +218,9 @@ internal class NativeStatsPanel(
         root.removeAllViews()
         status.text = ""
         root.addView(status)
-        val tabs = NativeActionFlow(activity)
-        for ((id, label) in listOf("overview" to tr("概览", "Overview"), "trend" to tr("趋势", "Trends"), "calendar" to tr("年历", "Calendar"))) {
-            tabs.addView(
-                ui.button(label, state.view == id) {
-                    if (!closed && !saving && state.view != id) {
-                        val scroll = generateSequence(root.parent) { it.parent }.filterIsInstance<ScrollView>().firstOrNull()
-                        state.positions[state.view] = scroll?.scrollY ?: 0
-                        state.view = id
-                        draw(current)
-                        root.post { if (!closed) scroll?.scrollTo(0, state.positions[id] ?: 0) }
-                    }
-                },
-            )
-        }
-        root.addView(tabs)
-        recoveryEntry()
         val background = ui.paper
-        val dashboard = NativeStatsOverviewLayout(activity)
-        val todayCard = ui.card(emphatic = true)
-        val weekCard = ui.card(tr("本周记录", "This week"))
-        val marksCard = ui.card(tr("阅读档案", "Reading register"))
-        val trendCard = ui.card(tr("区间趋势", "Period trends"))
-        val calendarCard = ui.card(tr("阅读年历", "Reading calendar"))
-        val rankCard = ui.card(tr("本期书目排行", "Period book ranking"))
-        val daysCard = ui.card(tr("逐日记录", "Daily records"))
-        if (state.view == "overview") {
-            dashboard.addView(todayCard)
-            dashboard.addView(weekCard)
-            dashboard.addView(marksCard)
-            root.addView(dashboard)
-        } else if (state.view == "trend") {
-            root.addView(trendCard)
-            root.addView(rankCard)
-            root.addView(daysCard)
-        } else {
-            root.addView(calendarCard)
-        }
-        val today = result.getString("today")
-        val overview = result.getJSONObject("overview")
-        val period = result.getJSONObject("period")
         val how =
-            NativeUi.iconTextButton(activity, tr("如何计时", "How timing works"), "info", ink, background) {
+            button(tr("ⓘ 如何计时", "ⓘ Timing info")) {
                 if (!closed && !saving && dialog?.isShowing != true) {
                     val infoMsg =
                         ui.text(
@@ -276,15 +239,49 @@ internal class NativeStatsPanel(
                             listOf(AlertDialog.BUTTON_POSITIVE to tr("返回", "Back")),
                         ).also { it.show() }
                 }
+            }.apply {
+                NativeUi.styleEditorialRailItem(this, false, ink, background)
+                textSize = 13f
             }
+        val tabBar =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                this.background = NativeUi.bottomRuleBackground(activity, background, ui.hairline, 1)
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+            }
+        val tabRow =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+        for ((id, label) in listOf("overview" to tr("概览", "Overview"), "trend" to tr("趋势", "Trends"), "calendar" to tr("年历", "Calendar"))) {
+            tabRow.addView(
+                button(label) {
+                    if (!closed && !saving && state.view != id) {
+                        val scroll = generateSequence(root.parent) { it.parent }.filterIsInstance<ScrollView>().firstOrNull()
+                        state.positions[state.view] = scroll?.scrollY ?: 0
+                        state.view = id
+                        draw(current)
+                        root.post { if (!closed) scroll?.scrollTo(0, state.positions[id] ?: 0) }
+                    }
+                }.apply {
+                    NativeUi.styleEditorialTab(this, state.view == id, ink, background)
+                    textSize = 15f
+                },
+                LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) },
+            )
+        }
+        tabBar.addView(tabRow, LinearLayout.LayoutParams(0, -2, 1f))
+        tabBar.addView(how)
+        root.addView(tabBar)
+        recoveryEntry()
+        val today = result.getString("today")
+        val overview = result.getJSONObject("overview")
+        val period = result.getJSONObject("period")
         if (overview.getJSONObject("milestones").optDouble("totalSeconds", 0.0) <= 0 && result.optDouble("legacySeconds", 0.0) <= 0) {
-            root.removeView(dashboard)
-            root.removeView(trendCard)
-            root.removeView(calendarCard)
-            root.removeView(rankCard)
-            root.removeView(daysCard)
             val empty =
-                ui.card(emphatic = true).apply {
+                ui.card(emphatic = false).apply {
                     setPadding(NativeUi.dp(activity, 24), NativeUi.dp(activity, 20), NativeUi.dp(activity, 24), NativeUi.dp(activity, 20))
                 }
             empty.addView(
@@ -313,9 +310,8 @@ internal class NativeStatsPanel(
                 NativeUi.primaryButton(activity, tr("前往藏书", "Go to Library"), ink, background) { navigate("/library") },
             )
             actions.addView(
-                button(tr("设置阅读目标", "Set reading goal")) { editGoal() }.also { goalButtons.add(it) },
+                NativeUi.outlinedActionButton(activity, tr("设置阅读目标", "Set reading goal"), ink, background) { editGoal() }.also { goalButtons.add(it) },
             )
-            actions.addView(how)
             empty.addView(actions)
             root.addView(empty)
             root.addView(NativeUi.colophonTailpiece(activity, "READING REGISTER · NO DATA", background))
@@ -324,398 +320,797 @@ internal class NativeStatsPanel(
         val goalMinutes = result.getInt("goalMinutes")
         val todaySec = overview.getDouble("todaySeconds")
         val yesterdaySec = overview.getDouble("yesterdaySeconds")
-        val heroRow =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.BOTTOM
-            }
-        heroRow.addView(
-            ui.metric(duration(todaySec), tr("今天已记录", "Recorded today")),
-            LinearLayout.LayoutParams(0, -2, 1f),
-        )
-        val badgeCol =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = android.view.Gravity.END
-            }
-        if (goalMinutes > 0) {
-            val pct = ((todaySec / (goalMinutes * 60.0)) * 100.0).toInt().coerceAtLeast(0)
-            badgeCol.addView(
-                TextView(activity).apply {
-                    text = tr("目标 ", "Goal ") + "$pct%"
-                    textSize = 13f
-                    typeface = NativeUi.monoTypeface(true)
-                    fontFeatureSettings = "tnum"
-                    setTextColor(if (pct >= 100) background else ui.primary)
-                    setBackground(ui.shape(if (pct >= 100) ui.primary else ui.sunkenSurface, ui.primary, 1))
-                    setPadding(dp(10), dp(4), dp(10), dp(4))
-                },
-            )
-        }
-        val deltaSec = todaySec - yesterdaySec
-        val deltaSign =
-            when {
-                deltaSec >= 60.0 -> "↑ +" + duration(deltaSec)
-                deltaSec <= -60.0 -> "↓ −" + duration(-deltaSec)
-                else -> tr("较昨日持平", "Even vs yest.")
-            }
-        badgeCol.addView(
-            TextView(activity).apply {
-                text = deltaSign
-                textSize = 12f
-                typeface = NativeUi.monoTypeface(false)
-                fontFeatureSettings = "tnum"
-                setTextColor(ui.secondary)
-                setPadding(0, dp(4), 0, 0)
-            },
-        )
-        heroRow.addView(badgeCol)
-        todayCard.addView(heroRow)
-        todayCard.addView(
-            text(
-                tr("昨天", "Yesterday") + ": " + duration(yesterdaySec) + " · " + tr("连续阅读", "Current streak") +
-                    " ${overview.getJSONObject("streak").getInt("current")} " +
-                    tr("天", "days"),
-            ).apply { fontFeatureSettings = "tnum" },
-        )
-        val goalActionsRow = NativeActionFlow(activity).apply { setPadding(0, dp(4), 0, dp(4)) }
-        goalActionsRow.addView(
-            button(tr("每日目标", "Daily goal") + ": $goalMinutes min") { editGoal() }
-                .apply {
-                    typeface = NativeUi.monoTypeface(false)
-                    fontFeatureSettings = "tnum"
-                }.also { goalButtons.add(it) },
-        )
-        goalActionsRow.addView(how)
-        todayCard.addView(goalActionsRow)
-        val quickGoalRow = NativeActionFlow(activity).apply { setPadding(0, 0, 0, dp(8)) }
-        for (presetMin in listOf(15, 30, 45, 60)) {
-            quickGoalRow.addView(
-                ui.button("${presetMin}m", goalMinutes == presetMin) {
-                    quickPatchGoal(presetMin)
-                }.apply {
-                    textSize = 13f
-                    fontFeatureSettings = "tnum"
-                }.also { goalButtons.add(it) },
-            )
-        }
-        todayCard.addView(quickGoalRow)
+        val streakCurrent = overview.getJSONObject("streak").getInt("current")
         val week = overview.getJSONArray("week")
         val todayWeek =
             (0 until week.length()).map { week.getJSONObject(it) }.firstOrNull { it.getBoolean("isToday") }
                 ?: throw org.json.JSONException("missing_today")
-        if (result.getInt("goalMinutes") > 0) {
-            todayCard.addView(
-                NativeStatsGoalRule(activity, ui, todayWeek.getDouble("ratio")).apply {
-                    contentDescription =
-                        tr("今日目标进度", "Today's goal progress") + ": ${(todayWeek.getDouble("ratio") * 100).toInt().coerceIn(0, 100)}%"
-                },
-                LinearLayout.LayoutParams(-1, dp(12)),
+        val marks = overview.getJSONObject("milestones")
+        val cal = result.getJSONObject("calendar")
+
+        if (state.view == "overview") {
+            val todaySection = ui.editorialSection(topRule = false)
+            val heroRow =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.BOTTOM
+                }
+            heroRow.addView(
+                ui.editorialMetricHero(duration(todaySec), tr("今日阅读", "Today's reading") + " · $today"),
+                LinearLayout.LayoutParams(0, -2, 1f),
             )
-        }
-        todayCard.addView(
-            text(
-                if (result.getInt("goalMinutes") <=
-                    0
-                ) {
-                    tr("未设每日目标；至少 60 秒记为活跃日。", "No daily goal; at least 60s counts as an active day.")
-                } else if (todayWeek.getBoolean("met")) {
-                    tr("今日目标已达成。", "Today's goal is met.")
-                } else {
-                    tr("今日目标尚差：", "Remaining to today's goal: ") +
-                        duration(result.getInt("goalMinutes") * 60.0 - overview.getDouble("todaySeconds"))
-                },
-            ),
-        )
-        result.optJSONObject("continueBook")?.let { recent ->
-            if (!recent.isNull("readerPath")) {
-                todayCard.addView(
-                    NativeUi
-                        .primaryButton(
-                            activity,
-                            tr("继续阅读：", "Continue: ") + recent.getString("title"),
-                            ink,
-                            background,
-                        ) {
-                            navigate(recent.getString("readerPath"))
-                        }.apply {
-                            layoutParams =
-                                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                                    topMargin = dp(6)
-                                }
-                        },
-                )
-            }
-        }
-        if (result.optDouble("legacySeconds") > 0 && overview.getJSONObject("milestones").getDouble("totalSeconds") <= 0) {
-            todayCard.addView(
-                text(
-                    tr("书目保留累计阅读时间：", "Books retain cumulative reading time: ") + duration(result.getDouble("legacySeconds")) +
-                        tr("；不虚构每日分布。", "; no daily distribution is fabricated."),
-                ),
-            )
-        }
-        var weekTotalSec = 0.0
-        var weekMetCount = 0
-        for (i in 0 until week.length()) {
-            val d = week.getJSONObject(i)
-            weekTotalSec += d.getDouble("seconds")
-            if (d.getBoolean("met")) weekMetCount++
-        }
-        val weekAvgSec = if (week.length() > 0) weekTotalSec / week.length() else 0.0
-        weekCard.addView(
-            ui.note(
-                tr("本周累计 ", "Week total ") + duration(weekTotalSec) +
-                    " · " + tr("达标 ", "Goal met ") + "$weekMetCount/${week.length()}" + tr(" 天", "d") +
-                    " · " + tr("日均 ", "Daily avg ") + duration(weekAvgSec) +
-                    "（" + tr("点击日期查看书目", "tap day for books") + "）",
-            ).apply { fontFeatureSettings = "tnum" },
-        )
-        val weekStrip =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                weightSum = week.length().coerceAtLeast(1).toFloat()
-                layoutParams =
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(4)
-                        bottomMargin = dp(4)
-                    }
-            }
-        for (i in 0 until week.length()) {
-            val d = week.getJSONObject(i)
-            val sec = d.getDouble("seconds")
-            val met = d.getBoolean("met")
-            val isToday = d.optBoolean("isToday")
-            val dayStr = d.getString("day")
-            val tile =
+            val badgeCol =
                 LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
-                    gravity = android.view.Gravity.CENTER
-                    minimumHeight = dp(60)
-                    isClickable = true
-                    isFocusable = true
-                    val paperBg = ui.paper
-                    val bgFill =
-                        if (met) {
-                            ink
-                        } else if (sec >= 60.0) {
-                            ui.sunkenSurface
-                        } else {
-                            paperBg
+                    gravity = android.view.Gravity.END
+                }
+            if (goalMinutes > 0) {
+                val pct = ((todaySec / (goalMinutes * 60.0)) * 100.0).toInt().coerceAtLeast(0)
+                badgeCol.addView(
+                    TextView(activity).apply {
+                        text = if (pct >= 100) tr("已达标 ", "Goal ") + "$pct%" else tr("目标 ", "Goal ") + "$pct%"
+                        textSize = 12.5f
+                        typeface = NativeUi.monoTypeface(true)
+                        fontFeatureSettings = "tnum"
+                        setTextColor(if (pct >= 100) background else ui.primary)
+                        this.background = ui.shape(if (pct >= 100) ui.primary else ui.paper, if (pct >= 100) ui.primary else ui.hairline, 1)
+                        setPadding(dp(10), dp(4), dp(10), dp(4))
+                    },
+                )
+            }
+            val deltaSec = todaySec - yesterdaySec
+            val deltaSign =
+                when {
+                    deltaSec >= 60.0 -> "↑ +" + duration(deltaSec)
+                    deltaSec <= -60.0 -> "↓ −" + duration(-deltaSec)
+                    else -> tr("较昨日持平", "Even vs yest.")
+                }
+            badgeCol.addView(
+                TextView(activity).apply {
+                    text = "$deltaSign · " + tr("连续", "Streak") + " $streakCurrent " + tr("天", "d")
+                    textSize = 12f
+                    typeface = NativeUi.monoTypeface(false)
+                    fontFeatureSettings = "tnum"
+                    setTextColor(ui.secondary)
+                    setPadding(0, dp(6), 0, 0)
+                },
+            )
+            heroRow.addView(badgeCol)
+            todaySection.addView(heroRow)
+
+            if (goalMinutes > 0) {
+                todaySection.addView(
+                    NativeStatsGoalRule(activity, ui, todayWeek.getDouble("ratio")).apply {
+                        contentDescription =
+                            tr("今日目标进度", "Today's goal progress") + ": ${(todayWeek.getDouble("ratio") * 100).toInt().coerceIn(0, 100)}%"
+                    },
+                    LinearLayout.LayoutParams(-1, dp(8)).apply {
+                        topMargin = dp(10)
+                        bottomMargin = dp(8)
+                    },
+                )
+            }
+
+            val goalRailRow =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+            goalRailRow.addView(
+                button(tr("每日目标", "Goal") + ": ${goalMinutes}m ▾") { editGoal() }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, ink, background)
+                    textSize = 13f
+                    typeface = NativeUi.monoTypeface(true)
+                    fontFeatureSettings = "tnum"
+                }.also { goalButtons.add(it) },
+            )
+            goalRailRow.addView(NativeUi.railSeparator(activity, background))
+            for (presetMin in listOf(15, 30, 45, 60)) {
+                goalRailRow.addView(
+                    button("${presetMin}m") {
+                        quickPatchGoal(presetMin)
+                    }.apply {
+                        NativeUi.styleEditorialRailItem(this, goalMinutes == presetMin, ink, background)
+                        textSize = 13f
+                        typeface = NativeUi.monoTypeface(goalMinutes == presetMin)
+                        fontFeatureSettings = "tnum"
+                    }.also { goalButtons.add(it) },
+                )
+            }
+            val goalStatusCaption =
+                if (goalMinutes <= 0) {
+                    tr("未设目标 · ≥60s 计为活跃日", "No daily goal · ≥60s active day")
+                } else if (todayWeek.getBoolean("met")) {
+                    tr("今日目标已达成", "Today's goal met")
+                } else {
+                    tr("距目标尚差 ", "Remaining: ") + duration(goalMinutes * 60.0 - todaySec)
+                }
+            val goalControlWrap =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+            goalControlWrap.addView(
+                NativeUi.configureEinkHorizontalScroll(
+                    android.widget.HorizontalScrollView(activity).apply {
+                        isHorizontalScrollBarEnabled = false
+                        addView(goalRailRow)
+                    },
+                ),
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
+            goalControlWrap.addView(
+                TextView(activity).apply {
+                    text = goalStatusCaption
+                    textSize = 12f
+                    typeface = NativeUi.monoTypeface(false)
+                    fontFeatureSettings = "tnum"
+                    setTextColor(ui.secondary)
+                    setPadding(dp(8), 0, 0, 0)
+                },
+            )
+            todaySection.addView(goalControlWrap)
+
+            result.optJSONObject("continueBook")?.let { recent ->
+                if (!recent.isNull("readerPath")) {
+                    val fill = android.graphics.drawable.GradientDrawable().apply { setColor(ui.sunkenSurface) }
+                    val topR = android.graphics.drawable.GradientDrawable().apply { setColor(ui.hairline) }
+                    val botR = android.graphics.drawable.GradientDrawable().apply { setColor(ui.hairline) }
+                    val leftR = android.graphics.drawable.GradientDrawable().apply { setColor(ink) }
+                    val spotlightBg =
+                        android.graphics.drawable.LayerDrawable(arrayOf(fill, topR, botR, leftR)).apply {
+                            setLayerHeight(1, dp(1))
+                            setLayerGravity(1, android.view.Gravity.TOP)
+                            setLayerHeight(2, dp(1))
+                            setLayerGravity(2, android.view.Gravity.BOTTOM)
+                            setLayerWidth(3, dp(3))
+                            setLayerGravity(3, android.view.Gravity.START)
                         }
-                    val borderColor = if (isToday || met) ink else ui.hairline
-                    val borderWidth = if (isToday) 2 else 1
-                    this.background =
-                        android.graphics.drawable.StateListDrawable().apply {
-                            addState(intArrayOf(android.R.attr.state_pressed), ui.shape(ink, ink, 2))
-                            addState(intArrayOf(android.R.attr.state_focused), ui.shape(bgFill, ink, 2))
-                            addState(intArrayOf(), ui.shape(bgFill, borderColor, borderWidth))
+                    val continueBar =
+                        LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = android.view.Gravity.CENTER_VERTICAL
+                            this.background = spotlightBg
+                            setPadding(dp(14), dp(10), dp(10), dp(10))
+                            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener {
+                                if (!closed && !saving) navigate(recent.getString("readerPath"))
+                            }
                         }
-                    setPadding(dp(2), dp(6), dp(2), dp(6))
-                    setOnClickListener { if (!closed && !saving) load(dayStr) }
-                    val fg = if (met) paperBg else ink
-                    val subFg = if (met) background else ui.secondary
-                    val fgStates =
-                        android.content.res.ColorStateList(
-                            arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
-                            intArrayOf(paperBg, fg),
-                        )
-                    val subFgStates =
-                        android.content.res.ColorStateList(
-                            arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
-                            intArrayOf(paperBg, subFg),
-                        )
-                    addView(
-                        TextView(activity).apply {
-                            text = dayStr.takeLast(5)
-                            textSize = 12f
-                            typeface = NativeUi.monoTypeface(isToday)
-                            fontFeatureSettings = "tnum"
-                            gravity = android.view.Gravity.CENTER
-                            isDuplicateParentStateEnabled = true
-                            setTextColor(subFgStates)
-                        },
-                    )
-                    addView(
-                        TextView(activity).apply {
-                            text = if (met) "■" else if (sec >= 60.0) "▣" else "□"
+                    val leftInfo =
+                        ui.column().apply {
+                            addView(
+                                TextView(activity).apply {
+                                    text = tr("继续阅读", "Continue reading")
+                                    textSize = 11.5f
+                                    typeface = NativeUi.monoTypeface(false)
+                                    setTextColor(ui.secondary)
+                                },
+                            )
+                            addView(
+                                TextView(activity).apply {
+                                    text = recent.getString("title")
+                                    textSize = 15.5f
+                                    typeface = NativeUi.editorialTypeface(true)
+                                    setTextColor(ui.primary)
+                                    maxLines = 1
+                                    ellipsize = android.text.TextUtils.TruncateAt.END
+                                    setPadding(0, dp(2), 0, 0)
+                                },
+                            )
+                        }
+                    continueBar.addView(leftInfo, LinearLayout.LayoutParams(0, -2, 1f))
+                    continueBar.addView(
+                        NativeUi.primaryButton(activity, tr("继续", "Open"), ink, background) {
+                            if (!closed && !saving) navigate(recent.getString("readerPath"))
+                        }.apply {
                             textSize = 13f
-                            gravity = android.view.Gravity.CENTER
-                            isDuplicateParentStateEnabled = true
-                            setTextColor(fgStates)
-                            setPadding(0, dp(2), 0, dp(2))
+                            minHeight = dp(40)
+                            minimumHeight = dp(40)
+                            setPadding(dp(14), dp(6), dp(14), dp(6))
+                        },
+                    )
+                    todaySection.addView(continueBar)
+                }
+            }
+            if (result.optDouble("legacySeconds") > 0 && marks.getDouble("totalSeconds") <= 0) {
+                todaySection.addView(
+                    text(
+                        tr("书目保留累计阅读时间：", "Books retain cumulative reading time: ") + duration(result.getDouble("legacySeconds")) +
+                            tr("；不虚构每日分布。", "; no daily distribution is fabricated."),
+                        13f,
+                    ).apply { setTextColor(ui.secondary) },
+                )
+            }
+            root.addView(todaySection)
+
+            var weekTotalSec = 0.0
+            var weekMetCount = 0
+            var weekMaxSec = 0.0
+            for (i in 0 until week.length()) {
+                val d = week.getJSONObject(i)
+                val sec = d.getDouble("seconds")
+                weekTotalSec += sec
+                if (sec > weekMaxSec) weekMaxSec = sec
+                if (d.getBoolean("met")) weekMetCount++
+            }
+            val weekAvgSec = if (week.length() > 0) weekTotalSec / week.length() else 0.0
+            val weekPeakSec = maxOf(goalMinutes * 60.0, weekMaxSec, 60.0)
+            val weekSummary =
+                TextView(activity).apply {
+                    text =
+                        tr("累计 ", "Total ") + duration(weekTotalSec) +
+                        " · " + tr("达标 ", "Met ") + "$weekMetCount/${week.length()}" + tr(" 天", "d") +
+                        " · " + tr("日均 ", "Avg ") + duration(weekAvgSec)
+                    textSize = 12.5f
+                    typeface = NativeUi.monoTypeface(false)
+                    fontFeatureSettings = "tnum"
+                    setTextColor(ui.secondary)
+                }
+            val weekSection = ui.editorialSection(tr("本周记录", "This week"), trailing = weekSummary)
+            val weekStrip =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    weightSum = week.length().coerceAtLeast(1).toFloat()
+                    layoutParams =
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = dp(2)
+                            bottomMargin = dp(2)
+                        }
+                }
+            for (i in 0 until week.length()) {
+                val d = week.getJSONObject(i)
+                val sec = d.getDouble("seconds")
+                val met = d.getBoolean("met")
+                val isToday = d.optBoolean("isToday")
+                val dayStr = d.getString("day")
+                val tile =
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = android.view.Gravity.CENTER_HORIZONTAL
+                        minimumHeight = dp(104)
+                        isClickable = true
+                        isFocusable = true
+                        val borderCol = if (isToday) ink else ui.hairline
+                        val borderW = if (isToday) 2 else 1
+                        val baseBg =
+                            if (isToday) {
+                                ui.shape(ui.sunkenSurface, borderCol, borderW)
+                            } else {
+                                ui.shape(background, borderCol, borderW)
+                            }
+                        this.background =
+                            android.graphics.drawable.StateListDrawable().apply {
+                                addState(intArrayOf(android.R.attr.state_pressed), ui.shape(ui.selectedSurface, ink, 2))
+                                addState(intArrayOf(android.R.attr.state_focused), ui.shape(ui.sunkenSurface, ink, 2))
+                                addState(intArrayOf(), baseBg)
+                            }
+                        setPadding(dp(4), dp(8), dp(4), dp(8))
+                        setOnClickListener { if (!closed && !saving) load(dayStr) }
+                        val barStage =
+                            object : View(activity) {
+                                private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+                                override fun onDraw(canvas: Canvas) {
+                                    super.onDraw(canvas)
+                                    val w = width.toFloat()
+                                    val h = height.toFloat()
+                                    val barW = minOf(w * 0.45f, dp(18).toFloat()).coerceAtLeast(dp(6).toFloat())
+                                    val cx = w / 2f
+                                    if (goalMinutes > 0) {
+                                        val goalRatio = ((goalMinutes * 60.0) / weekPeakSec).toFloat().coerceIn(0f, 1f)
+                                        val goalY = h - h * goalRatio
+                                        p.style = Paint.Style.STROKE
+                                        p.strokeWidth = dp(1).toFloat().coerceAtLeast(1f)
+                                        p.color = ui.hairline
+                                        canvas.drawLine(dp(4).toFloat(), goalY, w - dp(4).toFloat(), goalY, p)
+                                    }
+                                    p.style = Paint.Style.STROKE
+                                    p.strokeWidth = dp(1).toFloat().coerceAtLeast(1f)
+                                    p.color = ui.hairline
+                                    canvas.drawLine(dp(4).toFloat(), h - 0.5f, w - dp(4).toFloat(), h - 0.5f, p)
+                                    p.style = Paint.Style.FILL
+                                    if (sec <= 0.0) {
+                                        p.color = ui.hairline
+                                        canvas.drawRect(cx - barW / 2f, h - dp(2), cx + barW / 2f, h, p)
+                                    } else {
+                                        val ratio = (sec / weekPeakSec).toFloat().coerceIn(0.06f, 1f)
+                                        val topY = h - (h - dp(2)) * ratio
+                                        p.color = if (met) ink else ui.secondary
+                                        canvas.drawRect(cx - barW / 2f, topY, cx + barW / 2f, h, p)
+                                    }
+                                }
+                            }
+                        addView(barStage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)))
+                        addView(
+                            TextView(activity).apply {
+                                text = compactDuration(sec)
+                                textSize = 12f
+                                typeface = NativeUi.monoTypeface(met || isToday)
+                                fontFeatureSettings = "tnum"
+                                gravity = android.view.Gravity.CENTER
+                                setTextColor(if (sec > 0.0) ui.primary else ui.secondary)
+                                setPadding(0, dp(6), 0, dp(2))
+                            },
+                        )
+                        addView(
+                            TextView(activity).apply {
+                                text = if (isToday) dayStr.takeLast(5) + "·" + tr("今", "T") else dayStr.takeLast(5)
+                                textSize = 11.5f
+                                typeface = NativeUi.monoTypeface(isToday)
+                                fontFeatureSettings = "tnum"
+                                gravity = android.view.Gravity.CENTER
+                                setTextColor(if (isToday) ink else ui.secondary)
+                            },
+                        )
+                    }
+                weekStrip.addView(
+                    tile,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = if (i == 0) 0 else dp(3)
+                        marginEnd = if (i == week.length() - 1) 0 else dp(3)
+                    },
+                )
+            }
+            weekSection.addView(weekStrip)
+            root.addView(weekSection)
+
+            val marksSection = ui.editorialSection(tr("阅读档案", "Reading register"))
+            val bestDayObj = marks.optJSONObject("bestDay")
+            val bestDaySec = bestDayObj?.getDouble("seconds") ?: 0.0
+            val bestDayDate = bestDayObj?.getString("day") ?: "—"
+
+            fun buildBestDayCell(endDiv: Boolean): LinearLayout =
+                ui.editorialKpiCell(
+                    tr("单日最长", "Best day"),
+                    if (bestDaySec > 0) duration(bestDaySec) else "—",
+                    if (bestDaySec > 0) "$bestDayDate ↗" else bestDayDate,
+                    showEndDivider = endDiv,
+                ).apply {
+                    if (bestDaySec > 0 && bestDayDate != "—") {
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener { load(bestDayDate) }
+                    }
+                }
+
+            val fourCol =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(ui.editorialKpiCell(tr("累计时长", "Total time"), duration(marks.getDouble("totalSeconds")), tr("全部馆藏", "All books"), showEndDivider = true), LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(ui.editorialKpiCell(tr("活跃阅读日", "Active days"), "${marks.getInt("activeDays")} " + tr("天", "days"), tr("每天至少60秒", "Min 60s/day"), showEndDivider = true), LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(ui.editorialKpiCell(tr("最长连续", "Longest streak"), "${marks.getInt("longestStreak")} " + tr("天", "days"), tr("打卡记录", "Streak record"), showEndDivider = true), LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(buildBestDayCell(false), LinearLayout.LayoutParams(0, -2, 1f))
+                }
+            val twoByTwo =
+                ui.column().apply {
+                    addView(
+                        LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            addView(ui.editorialKpiCell(tr("累计时长", "Total time"), duration(marks.getDouble("totalSeconds")), tr("全部馆藏", "All books"), showEndDivider = true), LinearLayout.LayoutParams(0, -2, 1f))
+                            addView(ui.editorialKpiCell(tr("活跃阅读日", "Active days"), "${marks.getInt("activeDays")} " + tr("天", "days"), tr("每天至少60秒", "Min 60s/day"), showEndDivider = false), LinearLayout.LayoutParams(0, -2, 1f))
                         },
                     )
                     addView(
-                        TextView(activity).apply {
-                            val mins = (sec / 60.0).toInt()
-                            text =
-                                when {
-                                    sec <= 0.0 -> "0s"
-                                    sec < 60.0 -> "${sec.toInt()}s"
-                                    mins >= 60 -> "${mins / 60}h${mins % 60}m"
-                                    else -> "${mins}m"
-                                }
-                            textSize = 12f
-                            typeface = NativeUi.monoTypeface(met || isToday)
-                            fontFeatureSettings = "tnum"
-                            gravity = android.view.Gravity.CENTER
-                            isDuplicateParentStateEnabled = true
-                            setTextColor(fgStates)
+                        LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+                            addView(ui.editorialKpiCell(tr("最长连续", "Longest streak"), "${marks.getInt("longestStreak")} " + tr("天", "days"), tr("打卡记录", "Streak record"), showEndDivider = true), LinearLayout.LayoutParams(0, -2, 1f))
+                            addView(buildBestDayCell(false), LinearLayout.LayoutParams(0, -2, 1f))
                         },
                     )
                 }
-            weekStrip.addView(
-                tile,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = if (i == 0) 0 else dp(3)
-                    marginEnd = if (i == week.length() - 1) 0 else dp(3)
-                },
-            )
-        }
-        weekCard.addView(weekStrip)
-        val periodRow = NativeActionFlow(activity)
-        listOf(
-            "week" to tr("周", "Week"),
-            "month" to tr("月", "Month"),
-            "year" to tr("年", "Year"),
-            "all" to tr("全部", "All"),
-            "range" to tr("日期范围", "Date range"),
-        ).forEach { (id, label) ->
-            periodRow.addView(
-                ui.button(label, state.period == id) {
-                    if (!closed && !saving) {
+            marksSection.addView(NativeStatsResponsive(activity, fourCol, twoByTwo, 580))
+
+            marks.optJSONObject("topBook")?.let { topBk ->
+                val fillTop = android.graphics.drawable.GradientDrawable().apply { setColor(background) }
+                val ruleTop = android.graphics.drawable.GradientDrawable().apply { setColor(ui.hairline) }
+                val topBookDivider =
+                    android.graphics.drawable.LayerDrawable(arrayOf(fillTop, ruleTop)).apply {
+                        setLayerHeight(1, dp(1))
+                        setLayerGravity(1, android.view.Gravity.TOP)
+                    }
+                val topRow =
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        this.background = topBookDivider
+                        setPadding(dp(2), dp(12), dp(2), dp(4))
+                        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
+                        val bkId = topBk.optString("bookId")
+                        if (bkId.isNotEmpty() && !topBk.isNull("bookId")) {
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener { if (!closed && !saving) navigate("/book/${android.net.Uri.encode(bkId)}") }
+                        }
+                    }
+                topRow.addView(
+                    TextView(activity).apply {
+                        text = tr("读得最久", "Top book")
+                        textSize = 12f
+                        typeface = NativeUi.monoTypeface(false)
+                        setTextColor(ui.secondary)
+                        setPadding(0, 0, dp(10), 0)
+                    },
+                )
+                topRow.addView(
+                    TextView(activity).apply {
+                        text = topBk.getString("title")
+                        textSize = 15.5f
+                        typeface = NativeUi.editorialTypeface(true)
+                        setTextColor(ui.primary)
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, -2, 1f),
+                )
+                topRow.addView(
+                    TextView(activity).apply {
+                        val suffix = if (topBk.optString("bookId").isNotEmpty() && !topBk.isNull("bookId")) " ›" else ""
+                        text = duration(topBk.getDouble("seconds")) + suffix
+                        textSize = 13f
+                        typeface = NativeUi.monoTypeface(true)
+                        fontFeatureSettings = "tnum"
+                        setTextColor(ui.primary)
+                        setPadding(dp(10), 0, 0, 0)
+                    },
+                )
+                marksSection.addView(topRow)
+            }
+            root.addView(marksSection)
+            root.addView(NativeUi.colophonTailpiece(activity, "READING REGISTER · ${duration(marks.getDouble("totalSeconds"))}", background))
+        } else if (state.view == "trend") {
+            val trendSection = ui.editorialSection(topRule = false)
+            val filterRail =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+            listOf(
+                "week" to tr("周", "Week"),
+                "month" to tr("月", "Month"),
+                "year" to tr("年", "Year"),
+                "all" to tr("全部", "All"),
+                "range" to tr("日期范围 ▾", "Date range ▾"),
+            ).forEach { (id, label) ->
+                filterRail.addView(
+                    button(label) {
                         if (id == "range") {
                             range()
                         } else {
                             state.changePeriod(id)
                             load()
                         }
-                    }
-                },
-            )
-        }
-        trendCard.addView(periodRow)
-        val canShiftPeriod = state.period in listOf("week", "month", "year")
-        val canNextPeriod = canShiftPeriod && state.anchor < today
-        val navRow = NativeActionFlow(activity)
-        navRow.addView(
-            button(tr("上一期", "Previous")) { shift(-1) }.apply { isEnabled = canShiftPeriod },
-        )
-        navRow.addView(
-            button(tr("当前期", "Current")) {
-                state.changePeriod(if (canShiftPeriod) state.period else "month", today)
-                load()
-            },
-        )
-        navRow.addView(
-            button(tr("下一期", "Next")) { shift(1) }.apply { isEnabled = canNextPeriod },
-        )
-        for ((kId, kLabel) in listOf(
-            "all" to tr("全部", "All kinds"),
-            "book" to tr("图书", "Books"),
-            "paper" to tr("论文", "Papers"),
-        )) {
-            navRow.addView(
-                ui.button(kLabel, state.kind == kId) {
-                    if (!closed && !saving && state.kind != kId) {
-                        state.kind = kId
-                        state.offset = 0
-                        state.bookOffset = 0
+                    }.apply {
+                        NativeUi.styleEditorialRailItem(this, state.period == id, ink, background)
+                        textSize = 13.5f
+                    },
+                )
+            }
+            filterRail.addView(NativeUi.railSeparator(activity, background))
+            for ((kId, kLabel) in listOf(
+                "all" to tr("全部", "All kinds"),
+                "book" to tr("图书", "Books"),
+                "paper" to tr("论文", "Papers"),
+            )) {
+                filterRail.addView(
+                    button(kLabel) {
+                        if (state.kind != kId) {
+                            state.kind = kId
+                            state.offset = 0
+                            state.bookOffset = 0
+                            load()
+                        }
+                    }.apply {
+                        NativeUi.styleEditorialRailItem(this, state.kind == kId, ink, background)
+                        textSize = 13.5f
+                    },
+                )
+            }
+            filterRail.addView(NativeUi.railSeparator(activity, background))
+            filterRail.addView(
+                button(tr("选择年份 ▾", "Year ▾")) {
+                    val years = period.getJSONArray("years")
+                    choose((0 until years.length()).map { years.getInt(it).toString() }) {
+                        state.changePeriod("year", "$it-01-01")
                         load()
                     }
-                }.apply { textSize = 13f },
+                }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, ink, background)
+                    textSize = 13.5f
+                },
             )
-        }
-        navRow.addView(
-            button(tr("选择年份", "Choose year")) {
-                val years = period.getJSONArray("years")
-                choose((0 until years.length()).map { years.getInt(it).toString() }) {
-                    state.changePeriod("year", "$it-01-01")
-                    load()
+            val filterRailHost =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    this.background = NativeUi.bottomRuleBackground(activity, background, ui.hairline, 1)
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
                 }
-            },
-        )
-        trendCard.addView(navRow)
-        trendCard.addView(
-            text(
-                period.getString("from") + " — " + period.getString("to") + " · " +
-                    when (state.kind) {
-                        "all" -> tr("全部类型", "All kinds")
-                        "book" -> tr("图书", "Books")
-                        "paper" -> tr("论文记录", "Paper records")
-                        else -> tr("类型未识别", "Unknown kind")
+            filterRailHost.addView(
+                NativeUi.configureEinkHorizontalScroll(
+                    android.widget.HorizontalScrollView(activity).apply {
+                        isHorizontalScrollBarEnabled = false
+                        addView(filterRail)
                     },
-                16f,
-            ).apply {
-                typeface = NativeUi.monoTypeface(false)
-                fontFeatureSettings = "tnum"
-            },
-        )
-        val cmpObj = period.optJSONObject("comparison")
-        val cmpHint =
-            if (cmpObj != null) {
-                val deltaText = if (cmpObj.isNull("deltaRatio")) "" else " (${String.format(Locale.ROOT, "%+.1f%%", cmpObj.getDouble("deltaRatio") * 100)})"
-                tr("同期 ", "Prev ") + duration(cmpObj.getDouble("prevSeconds")) + deltaText
-            } else {
-                tr("全区间累计", "Selected range")
+                ),
+            )
+            trendSection.addView(filterRailHost)
+
+            val canShiftPeriod = state.period in listOf("week", "month", "year")
+            val canNextPeriod = canShiftPeriod && state.anchor < today
+            val navBar =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+                }
+            navBar.addView(
+                button(tr("‹ 上一期", "‹ Prev")) { shift(-1) }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, ink, background)
+                    isEnabled = canShiftPeriod
+                    textSize = 13f
+                },
+            )
+            navBar.addView(
+                TextView(activity).apply {
+                    text =
+                        period.getString("from") + " — " + period.getString("to") + " · " +
+                        when (state.kind) {
+                            "all" -> tr("全部", "All")
+                            "book" -> tr("图书", "Books")
+                            "paper" -> tr("论文", "Papers")
+                            else -> ""
+                        }
+                    textSize = 13.5f
+                    typeface = NativeUi.monoTypeface(true)
+                    fontFeatureSettings = "tnum"
+                    gravity = android.view.Gravity.CENTER
+                    setTextColor(ui.primary)
+                },
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
+            navBar.addView(
+                button(tr("当前期", "Current")) {
+                    state.changePeriod(if (canShiftPeriod) state.period else "month", today)
+                    load()
+                }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, ink, background)
+                    textSize = 13f
+                },
+            )
+            navBar.addView(NativeUi.railSeparator(activity, background, heightDp = 14))
+            navBar.addView(
+                button(tr("下一期 ›", "Next ›")) { shift(1) }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, ink, background)
+                    isEnabled = canNextPeriod
+                    textSize = 13f
+                },
+            )
+            trendSection.addView(navBar)
+
+            val cmpObj = period.optJSONObject("comparison")
+            val cmpHint =
+                if (cmpObj != null) {
+                    val deltaText = if (cmpObj.isNull("deltaRatio")) "" else " (${String.format(Locale.ROOT, "%+.1f%%", cmpObj.getDouble("deltaRatio") * 100)})"
+                    tr("同期 ", "Prev ") + duration(cmpObj.getDouble("prevSeconds")) + deltaText
+                } else {
+                    tr("全区间累计", "Selected range")
+                }
+            val periodKpiRow =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(10) }
+                    addView(
+                        ui.editorialKpiCell(tr("本期时长", "Period time"), duration(period.getDouble("seconds")), cmpHint, showEndDivider = true),
+                        LinearLayout.LayoutParams(0, -2, 1f),
+                    )
+                    addView(
+                        ui.editorialKpiCell(
+                            tr("活跃天数", "Active days"),
+                            "${period.getInt("activeDays")} " + tr("天", "days"),
+                            tr("活跃日均 ", "Avg ") + duration(period.getDouble("activeAverageSeconds")),
+                            showEndDivider = true,
+                        ),
+                        LinearLayout.LayoutParams(0, -2, 1f),
+                    )
+                    addView(
+                        ui.editorialKpiCell(
+                            tr("涉猎书目", "Books read"),
+                            "${period.getInt("bookCount")} " + tr("本/篇", "items"),
+                            tr("活跃≥60s/天", "Min 60s/day"),
+                            showEndDivider = false,
+                        ),
+                        LinearLayout.LayoutParams(0, -2, 1f),
+                    )
+                }
+            trendSection.addView(periodKpiRow)
+
+            val trend = period.getJSONArray("trend")
+            if (trend.length() > 0) {
+                trendSection.addView(
+                    bars(
+                        (0 until trend.length()).map {
+                            val item = trend.getJSONObject(it)
+                            item.getString("label").takeLast(5) to item.getDouble("seconds")
+                        },
+                    ),
+                    LinearLayout.LayoutParams(
+                        -1,
+                        dp((196 * activity.resources.configuration.fontScale.coerceAtLeast(1f)).toInt()),
+                    ).apply { topMargin = dp(4) },
+                )
             }
-        val periodKpiRow =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(8) }
-                addView(
-                    ui.factBox(tr("本期时长", "Period time"), duration(period.getDouble("seconds")), cmpHint),
-                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) },
+            root.addView(trendSection)
+
+            val books = result.getJSONObject("books")
+            val items = books.getJSONArray("items")
+            val maxBookSec =
+                (0 until items.length()).maxOfOrNull { items.getJSONObject(it).getDouble("seconds") }?.coerceAtLeast(1.0) ?: 1.0
+            val rankCountLabel =
+                TextView(activity).apply {
+                    text = "${books.getInt("total")} " + tr("本/篇", "items")
+                    textSize = 12.5f
+                    typeface = NativeUi.monoTypeface(false)
+                    fontFeatureSettings = "tnum"
+                    setTextColor(ui.secondary)
+                }
+            val rankSection = ui.editorialSection(tr("本期书目排行", "Period book ranking"), trailing = rankCountLabel)
+            if (items.length() == 0) {
+                rankSection.addView(ui.note(tr("本期暂无书目阅读记录。", "No books recorded in this period.")))
+            }
+            for (i in 0 until items.length()) {
+                val bk = items.getJSONObject(i)
+                val rankNum = state.bookOffset + i + 1
+                val bkSec = bk.getDouble("seconds")
+                val ratioPct = ((bkSec / maxBookSec) * 100.0).toInt().coerceIn(2, 100)
+                val bkId = bk.optString("bookId")
+                val rowBg = NativeUi.bottomRuleBackground(activity, background, ui.hairline, 1)
+                val holder =
+                    ui.column().apply {
+                        this.background = rowBg
+                        setPadding(dp(2), dp(10), dp(2), dp(10))
+                        if (bkId.isNotEmpty() && !bk.isNull("bookId")) {
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener { if (!closed && !saving) navigate("/book/${android.net.Uri.encode(bkId)}") }
+                        }
+                    }
+                val topLine =
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                    }
+                topLine.addView(
+                    TextView(activity).apply {
+                        text = String.format(Locale.ROOT, "#%02d", rankNum)
+                        textSize = 12.5f
+                        typeface = NativeUi.monoTypeface(true)
+                        fontFeatureSettings = "tnum"
+                        setTextColor(ui.secondary)
+                        setPadding(0, 0, dp(10), 0)
+                    },
                 )
-                addView(
-                    ui.factBox(
-                        tr("活跃天数", "Active days"),
-                        "${period.getInt("activeDays")} " + tr("天", "d"),
-                        tr("活跃日均 ", "Avg ") + duration(period.getDouble("activeAverageSeconds")),
-                    ),
-                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) },
-                )
-                addView(
-                    ui.factBox(
-                        tr("涉猎书目", "Books read"),
-                        "${period.getInt("bookCount")} " + tr("本/篇", "items"),
-                        tr("活跃>=60s/天", "Min 60s/day"),
-                    ),
+                topLine.addView(
+                    TextView(activity).apply {
+                        text = bk.getString("title")
+                        textSize = 15.5f
+                        typeface = NativeUi.editorialTypeface(true)
+                        setTextColor(ui.primary)
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    },
                     LinearLayout.LayoutParams(0, -2, 1f),
                 )
-            }
-        trendCard.addView(periodKpiRow)
-        val trend = period.getJSONArray("trend")
-        if (trend.length() >
-            0
-        ) {
-            trendCard.addView(
-                bars(
-                    (0 until trend.length()).map {
-                        val item = trend.getJSONObject(it)
-                        item.getString("label").takeLast(5) to
-                            item.getDouble("seconds")
+                topLine.addView(
+                    TextView(activity).apply {
+                        val cue = if (bkId.isNotEmpty() && !bk.isNull("bookId")) " ›" else ""
+                        text = duration(bkSec) + cue
+                        textSize = 13f
+                        typeface = NativeUi.monoTypeface(true)
+                        fontFeatureSettings = "tnum"
+                        setTextColor(ui.primary)
+                        setPadding(dp(10), 0, 0, 0)
                     },
-                ),
-                LinearLayout.LayoutParams(
-                    -1,
-                    dp(
-                        (
-                            176 *
-                                activity.resources.configuration.fontScale
-                                    .coerceAtLeast(1f)
-                        ).toInt(),
-                    ),
-                ),
-            )
-        }
-        val cal = result.getJSONObject("calendar")
-        calendarCard.addView(ui.heading(if (state.heatmapYear == "recent") tr("最近一年", "Recent year") else state.heatmapYear))
-        controls(
-            calendarCard,
-            listOf(
-                tr("选择年度范围", "Choose year scope") to {
+                )
+                holder.addView(topLine)
+                holder.addView(
+                    NativeUi.foreEdgeProgressBar(activity, ratioPct, ink, ui.paper, 220).apply {
+                        layoutParams = LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(6) }
+                    },
+                )
+                rankSection.addView(holder)
+            }
+            pager(books, state.bookOffset, {
+                state.bookOffset = it
+                load()
+            }, rankSection)
+            root.addView(rankSection)
+
+            val days = result.getJSONObject("days")
+            val rows = days.getJSONArray("items")
+            val daysCountLabel =
+                TextView(activity).apply {
+                    text = "${days.getInt("total")} " + tr("天", "days")
+                    textSize = 12.5f
+                    typeface = NativeUi.monoTypeface(false)
+                    fontFeatureSettings = "tnum"
+                    setTextColor(ui.secondary)
+                }
+            val daysSection = ui.editorialSection(tr("逐日记录", "Daily records"), trailing = daysCountLabel)
+            if (days.getInt("total") == 0) {
+                daysSection.addView(ui.note(tr("此范围没有已记录的阅读时间。", "No recorded reading time in this range.")))
+            }
+            val maxDaySec =
+                (0 until rows.length()).maxOfOrNull { rows.getJSONObject(it).getDouble("seconds") }?.coerceAtLeast(1.0) ?: 1.0
+            for (i in 0 until rows.length()) {
+                val d = rows.getJSONObject(i)
+                val sec = d.getDouble("seconds")
+                val dayPct = ((sec / maxDaySec) * 100.0).toInt().coerceIn(2, 100)
+                val mark = if (goalMinutes > 0 && sec >= goalMinutes * 60.0) "■" else if (sec >= 60.0) "▣" else "□"
+                val dayWrap =
+                    ui.column().apply {
+                        this.background = NativeUi.bottomRuleBackground(activity, background, ui.hairline, 1)
+                        setPadding(dp(2), dp(10), dp(2), dp(10))
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener { if (!closed && !saving) load(d.getString("day")) }
+                    }
+                dayWrap.addView(
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        addView(
+                            TextView(activity).apply {
+                                text = "$mark  ${d.getString("day")}"
+                                textSize = 14f
+                                typeface = NativeUi.monoTypeface(true)
+                                fontFeatureSettings = "tnum"
+                                setTextColor(ui.primary)
+                            },
+                            LinearLayout.LayoutParams(0, -2, 1f),
+                        )
+                        addView(
+                            TextView(activity).apply {
+                                text = duration(sec) + " ›"
+                                textSize = 13.5f
+                                typeface = NativeUi.monoTypeface(false)
+                                fontFeatureSettings = "tnum"
+                                setTextColor(ui.secondary)
+                            },
+                        )
+                    },
+                )
+                dayWrap.addView(
+                    NativeUi.foreEdgeProgressBar(activity, dayPct, ink, ui.paper, 220).apply {
+                        layoutParams = LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(6) }
+                    },
+                )
+                daysSection.addView(dayWrap)
+            }
+            pager(days, state.offset, {
+                state.offset = it
+                load()
+            }, daysSection)
+            root.addView(daysSection)
+            root.addView(NativeUi.colophonTailpiece(activity, "TRENDS LEDGER · ${period.getString("from")} — ${period.getString("to")}", background))
+        } else {
+            val yearScopeText = if (state.heatmapYear == "recent") tr("最近一年", "Recent year") else state.heatmapYear
+            val pickDayAction =
+                button(tr("选日明细", "Pick day")) { pickDay() }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, ink, background)
+                    textSize = 13.5f
+                }
+            val heatmapSection = ui.editorialSection(topRule = false)
+            val heatHeader =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(0, 0, 0, dp(4))
+                }
+            heatHeader.addView(
+                button(tr("年度热力图", "Year heatmap") + " · $yearScopeText ▾") {
                     val years = period.getJSONArray("years")
                     choose(
                         listOf("recent") + (0 until years.length()).map { years.getInt(it).toString() },
@@ -724,213 +1119,149 @@ internal class NativeStatsPanel(
                         state.heatmapYear = it
                         load()
                     }
-                },
-                tr("选择一天查看明细", "Choose day details") to { pickDay() },
-            ),
-        )
-        val heat = cal.getJSONArray("heatmap")
-        calendarCard.addView(
-            ui.note(
-                tr(
-                    "深浅表示已有记录；活跃日至少 60 秒，目标着色按当前目标。点击热力图格子、月历或选日可查看当天书目。",
-                    "Shades summarize recorded time (active >= 60s; darkest = goal met). Tap a cell, calendar day, or day picker for details.",
-                ),
-            ),
-        )
-        val heatmapView = YearHeatmap(heat)
-        val sliceRow = NativeActionFlow(activity)
-        val sliceChoices =
-            listOf(
-                "auto" to tr("自适应", "Auto"),
-                "h1" to tr("上半年", "H1"),
-                "h2" to tr("下半年", "H2"),
-                "all" to tr("全年", "Full year"),
-            )
-        val sliceButtons = mutableListOf<Button>()
-        sliceChoices.forEach { (id, caption) ->
-            val btn =
-                button(caption) {
-                    state.heatmapSlice = id
-                    sliceButtons.forEachIndexed { idx, b ->
-                        NativeUi.styleTab(b, sliceChoices[idx].first == state.heatmapSlice, ink, background)
-                    }
-                    heatmapView.invalidate()
                 }.apply {
-                    NativeUi.styleTab(this, state.heatmapSlice == id, ink, background)
-                }
-            sliceButtons.add(btn)
-            sliceRow.addView(btn)
-        }
-        calendarCard.addView(sliceRow)
-        calendarCard.addView(
-            heatmapView,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(126)).apply {
-                topMargin = dp(4)
-                bottomMargin = dp(6)
-            },
-        )
-        val legendRow =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL
-                setPadding(0, 0, 0, dp(8))
-            }
-        val hasGoal = current.optInt("goalMinutes", 0) > 0
-        legendRow.addView(
-            ui.note(tr("少 ", "Less ")).apply {
-                textSize = 12f
-                setPadding(0, 0, dp(6), 0)
-            },
-        )
-        val swatches =
-            if (hasGoal) {
-                listOf(
-                    ui.paper to ui.secondary,
-                    ui.selectedSurface to ui.hairline,
-                    ui.secondary to ui.secondary,
-                    ui.primary to ui.primary,
-                )
-            } else {
-                listOf(
-                    ui.paper to ui.secondary,
-                    ui.selectedSurface to ui.hairline,
-                    ui.secondary to ui.secondary,
-                )
-            }
-        for ((fill, stroke) in swatches) {
-            legendRow.addView(
-                View(activity).apply {
-                    setBackground(ui.shape(fill, stroke, 1))
+                    NativeUi.styleEditorialRailItem(this, false, ink, background)
+                    textSize = 17f
+                    typeface = NativeUi.editorialTypeface(true)
+                    setPadding(0, dp(4), dp(8), dp(4))
                 },
-                LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(4) },
-            )
-        }
-        legendRow.addView(
-            ui.note(if (hasGoal) tr(" 达标", " Goal") else tr(" 多", " More")).apply {
-                textSize = 12f
-                setPadding(dp(4), 0, 0, 0)
-            },
-        )
-        calendarCard.addView(legendRow)
-        calendar(cal, today, calendarCard)
-        val marks = overview.getJSONObject("milestones")
-        val grid =
-            ui.column().apply {
-                val row1 =
-                    LinearLayout(activity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        val f1 = ui.factBox(tr("累计时长", "Total time"), duration(marks.getDouble("totalSeconds")), tr("全部馆藏", "All books"))
-                        val f2 = ui.factBox(tr("活跃阅读日", "Active days"), "${marks.getInt("activeDays")} " + tr("天", "days"), tr("每天至少60秒", "Min 60s/day"))
-                        addView(f1, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-                        addView(f2, LinearLayout.LayoutParams(0, -2, 1f))
-                    }
-                val row2 =
-                    LinearLayout(activity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
-                        val bestDayObj = marks.optJSONObject("bestDay")
-                        val bestDaySec = bestDayObj?.getDouble("seconds") ?: 0.0
-                        val bestDayDate = bestDayObj?.getString("day") ?: "—"
-                        val f3 = ui.factBox(tr("最长连续", "Longest streak"), "${marks.getInt("longestStreak")} " + tr("天", "days"), tr("打卡记录", "Streak record"))
-                        val f4 =
-                            ui.factBox(
-                                tr("单日最长", "Best day"),
-                                if (bestDaySec > 0) duration(bestDaySec) else "—",
-                                if (bestDaySec > 0) "$bestDayDate ↗" else bestDayDate,
-                            ).apply {
-                                if (bestDaySec > 0 && bestDayDate != "—") {
-                                    isClickable = true
-                                    isFocusable = true
-                                    setOnClickListener { load(bestDayDate) }
-                                }
-                            }
-                        addView(f3, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-                        addView(f4, LinearLayout.LayoutParams(0, -2, 1f))
-                    }
-                addView(row1)
-                addView(row2)
-            }
-        marksCard.addView(grid)
-        marks.optJSONObject("topBook")?.let { addBook(marksCard, it, tr("读得最久", "Top book") + ": ") }
-        val books = result.getJSONObject("books")
-        val items = books.getJSONArray("items")
-        val maxBookSec =
-            (0 until items.length()).maxOfOrNull { items.getJSONObject(it).getDouble("seconds") }?.coerceAtLeast(1.0) ?: 1.0
-        for (i in 0 until items.length()) {
-            val bk = items.getJSONObject(i)
-            val rankNum = state.bookOffset + i + 1
-            val bkSec = bk.getDouble("seconds")
-            val ratioPct = ((bkSec / maxBookSec) * 100.0).toInt().coerceIn(2, 100)
-            val holder = ui.column().apply {
-                setPadding(0, dp(2), 0, dp(4))
-            }
-            addBook(holder, bk, "#$rankNum ")
-            holder.addView(
-                NativeUi.foreEdgeProgressBar(activity, ratioPct, ink, ui.paper, 220).apply {
-                    layoutParams = LinearLayout.LayoutParams(-1, dp(8)).apply { bottomMargin = dp(4) }
+                LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    // Preserve left alignment
                 },
             )
-            rankCard.addView(holder)
-        }
-        pager(books, state.bookOffset, {
-            state.bookOffset = it
-            load()
-        }, rankCard)
-        val days = result.getJSONObject("days")
-        val rows = days.getJSONArray("items")
-        if (days.getInt("total") == 0) daysCard.addView(text(tr("此范围没有已记录的阅读时间。", "No recorded reading time in this range.")))
-        val maxDaySec =
-            (0 until rows.length()).maxOfOrNull { rows.getJSONObject(it).getDouble("seconds") }?.coerceAtLeast(1.0) ?: 1.0
-        for (i in 0 until rows.length()) {
-            val d = rows.getJSONObject(i)
-            val sec = d.getDouble("seconds")
-            val dayPct = ((sec / maxDaySec) * 100.0).toInt().coerceIn(2, 100)
-            val mark = if (goalMinutes > 0 && sec >= goalMinutes * 60.0) "■" else if (sec >= 60.0) "▣" else "□"
-            val dayWrap =
-                ui.column().apply {
-                    setBackground(ui.shape(ui.paper, ui.hairline, 1))
-                    setPadding(dp(12), dp(8), dp(12), dp(8))
-                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener { if (!closed && !saving) load(d.getString("day")) }
-                }
-            dayWrap.addView(
+            (heatHeader.getChildAt(0) as? Button)?.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+            heatHeader.addView(pickDayAction)
+            heatmapSection.addView(heatHeader)
+
+            val heat = cal.getJSONArray("heatmap")
+            val heatmapView = YearHeatmap(heat)
+            val sliceRow =
                 LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = android.view.Gravity.CENTER_VERTICAL
-                    addView(
-                        TextView(activity).apply {
-                            text = "$mark  ${d.getString("day")}"
-                            textSize = 14f
-                            typeface = NativeUi.monoTypeface(true)
-                            fontFeatureSettings = "tnum"
-                            setTextColor(ui.primary)
-                        },
-                        LinearLayout.LayoutParams(0, -2, 1f),
-                    )
-                    addView(
-                        TextView(activity).apply {
-                            text = duration(sec)
-                            textSize = 14f
-                            typeface = NativeUi.monoTypeface(false)
-                            fontFeatureSettings = "tnum"
-                            setTextColor(ui.secondary)
-                        },
-                    )
+                }
+            val sliceChoices =
+                listOf(
+                    "auto" to tr("自适应", "Auto"),
+                    "h1" to tr("上半年", "H1"),
+                    "h2" to tr("下半年", "H2"),
+                    "all" to tr("全年", "Full year"),
+                )
+            val sliceButtons = mutableListOf<Button>()
+            sliceChoices.forEach { (id, caption) ->
+                val btn =
+                    button(caption) {
+                        state.heatmapSlice = id
+                        sliceButtons.forEachIndexed { idx, b ->
+                            NativeUi.styleEditorialRailItem(b, sliceChoices[idx].first == state.heatmapSlice, ink, background)
+                        }
+                        heatmapView.requestLayout()
+                        heatmapView.invalidate()
+                    }.apply {
+                        NativeUi.styleEditorialRailItem(this, state.heatmapSlice == id, ink, background)
+                        textSize = 13f
+                    }
+                sliceButtons.add(btn)
+                sliceRow.addView(btn)
+            }
+            val sliceLegendRow =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }
+                }
+            sliceLegendRow.addView(sliceRow, LinearLayout.LayoutParams(0, -2, 1f))
+            val hasGoal = current.optInt("goalMinutes", 0) > 0
+            val legendRow =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL
+                }
+            legendRow.addView(
+                ui.note(tr("少 ", "Less ")).apply {
+                    textSize = 11.5f
+                    setPadding(0, 0, dp(4), 0)
                 },
             )
-            dayWrap.addView(
-                NativeUi.foreEdgeProgressBar(activity, dayPct, ink, ui.paper, 220).apply {
-                    layoutParams = LinearLayout.LayoutParams(-1, dp(6)).apply { topMargin = dp(6) }
+            val swatches =
+                if (hasGoal) {
+                    listOf(
+                        ui.paper to ui.secondary,
+                        ui.selectedSurface to ui.hairline,
+                        ui.secondary to ui.secondary,
+                        ui.primary to ui.primary,
+                    )
+                } else {
+                    listOf(
+                        ui.paper to ui.secondary,
+                        ui.selectedSurface to ui.hairline,
+                        ui.secondary to ui.secondary,
+                    )
+                }
+            for ((fill, stroke) in swatches) {
+                legendRow.addView(
+                    View(activity).apply { setBackground(ui.shape(fill, stroke, 1)) },
+                    LinearLayout.LayoutParams(dp(11), dp(11)).apply { marginEnd = dp(3) },
+                )
+            }
+            legendRow.addView(
+                ui.note(if (hasGoal) tr(" 达标", " Goal") else tr(" 多", " More")).apply {
+                    textSize = 11.5f
+                    setPadding(dp(2), 0, 0, 0)
                 },
             )
-            daysCard.addView(dayWrap)
+            sliceLegendRow.addView(legendRow)
+            heatmapSection.addView(sliceLegendRow)
+            heatmapSection.addView(
+                heatmapView,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(2)
+                    bottomMargin = dp(4)
+                },
+            )
+            heatmapSection.addView(
+                ui.note(
+                    tr(
+                        "活跃日 ≥ 60 秒；点击热力图格子或月历日期可查看当天阅读书目。",
+                        "Active ≥ 60s; tap any heatmap square or calendar day for details.",
+                    ),
+                ).apply { textSize = 12f },
+            )
+            root.addView(heatmapSection)
+
+            val monthNav =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+            monthNav.addView(
+                button(tr("‹ 上月", "‹ Prev")) { shiftMonth(-1) }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, ink, background)
+                    textSize = 13f
+                },
+            )
+            monthNav.addView(NativeUi.railSeparator(activity, background, heightDp = 14))
+            monthNav.addView(
+                button(tr("本月", "This mo.")) {
+                    state.calendarMonth = today.take(7)
+                    load()
+                }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, ink, background)
+                    textSize = 13f
+                },
+            )
+            monthNav.addView(NativeUi.railSeparator(activity, background, heightDp = 14))
+            monthNav.addView(
+                button(tr("下月 ›", "Next ›")) { shiftMonth(1) }.apply {
+                    NativeUi.styleEditorialRailItem(this, false, ink, background)
+                    textSize = 13f
+                },
+            )
+            val calendarSection = ui.editorialSection(tr("月历", "Calendar") + " · " + cal.getString("month"), trailing = monthNav)
+            calendar(cal, today, calendarSection)
+            root.addView(calendarSection)
+            root.addView(NativeUi.colophonTailpiece(activity, "CALENDAR LEDGER · ${cal.getString("month")}", background))
         }
-        pager(days, state.offset, {
-            state.offset = it
-            load()
-        }, daysCard)
     }
 
     private fun pager(
@@ -941,19 +1272,39 @@ internal class NativeStatsPanel(
     ) {
         val total = dto.getInt("total")
         val limit = dto.getInt("limit")
-        if (total == 0) return
-        parent.addView(
-            text("${offset + 1}–${(offset + limit).coerceAtMost(total)} / $total", 13f).apply {
+        if (total == 0 || (total <= limit && offset == 0)) return
+        val bar =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(0, dp(10), 0, dp(4))
+            }
+        bar.addView(
+            TextView(activity).apply {
+                text = "${offset + 1}–${(offset + limit).coerceAtMost(total)} / $total"
+                textSize = 12.5f
                 typeface = NativeUi.monoTypeface(false)
                 fontFeatureSettings = "tnum"
                 setTextColor(ui.secondary)
             },
+            LinearLayout.LayoutParams(0, -2, 1f),
         )
-        if (total <= limit && offset == 0) return
-        val row = NativeActionFlow(activity)
-        row.addView(button(tr("上页", "Previous page")) { move((offset - limit).coerceAtLeast(0)) }.apply { isEnabled = offset > 0 })
-        row.addView(button(tr("下页", "Next page")) { move(offset + limit) }.apply { isEnabled = offset + limit < total })
-        parent.addView(row)
+        bar.addView(
+            NativeUi.outlinedActionButton(activity, tr("‹ 上页", "‹ Prev"), ink, ui.paper) {
+                if (!closed && !saving) move((offset - limit).coerceAtLeast(0))
+            }.apply {
+                isEnabled = offset > 0
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
+            },
+        )
+        bar.addView(
+            NativeUi.outlinedActionButton(activity, tr("下页 ›", "Next ›"), ink, ui.paper) {
+                if (!closed && !saving) move(offset + limit)
+            }.apply {
+                isEnabled = offset + limit < total
+            },
+        )
+        parent.addView(bar)
     }
 
     private fun addBook(
@@ -985,23 +1336,23 @@ internal class NativeStatsPanel(
         today: String,
         parent: LinearLayout = root,
     ) {
-        parent.addView(ui.heading(tr("月历", "Calendar") + " · " + data.getString("month")))
-        controls(
-            parent,
-            listOf(
-                tr("上月", "Previous month") to { shiftMonth(-1) },
-                tr("本月", "Current month") to {
-                    state.calendarMonth = today.take(7)
-                    load()
-                },
-                tr("下月", "Next month") to { shiftMonth(1) },
-            ),
-        )
         val grid = ui.column()
         val list = ui.column()
-        val header = LinearLayout(activity)
+        val header =
+            LinearLayout(activity).apply {
+                this.background = NativeUi.bottomRuleBackground(activity, ui.paper, ui.hairline, 1)
+                setPadding(0, dp(2), 0, dp(6))
+            }
         listOf(tr("一", "Mon"), tr("二", "Tue"), tr("三", "Wed"), tr("四", "Thu"), tr("五", "Fri"), tr("六", "Sat"), tr("日", "Sun")).forEach {
-            header.addView(ui.note(it).apply { gravity = android.view.Gravity.CENTER }, LinearLayout.LayoutParams(0, -2, 1f))
+            header.addView(
+                ui.note(it).apply {
+                    textSize = 12f
+                    typeface = NativeUi.monoTypeface(false)
+                    gravity = android.view.Gravity.CENTER
+                    setPadding(0, dp(2), 0, dp(2))
+                },
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
         }
         grid.addView(header)
         val rows = data.getJSONArray("rows")
@@ -1022,17 +1373,17 @@ internal class NativeStatsPanel(
         parent.addView(
             LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(8) }
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2); bottomMargin = dp(10) }
                 addView(
-                    ui.factBox(tr("本月累计", "Month time"), duration(monthTotalSec)),
-                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) },
+                    ui.editorialKpiCell(tr("本月累计", "Month time"), duration(monthTotalSec), showEndDivider = true),
+                    LinearLayout.LayoutParams(0, -2, 1f),
                 )
                 addView(
-                    ui.factBox(tr("活跃天数", "Active"), "$monthActiveDays " + tr("天", "d")),
-                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) },
+                    ui.editorialKpiCell(tr("活跃天数", "Active"), "$monthActiveDays " + tr("天", "days"), showEndDivider = true),
+                    LinearLayout.LayoutParams(0, -2, 1f),
                 )
                 addView(
-                    ui.factBox(tr("达标天数", "Goal met"), "$monthMetDays " + tr("天", "d")),
+                    ui.editorialKpiCell(tr("达标天数", "Goal met"), "$monthMetDays " + tr("天", "days"), showEndDivider = false),
                     LinearLayout.LayoutParams(0, -2, 1f),
                 )
             },
@@ -1046,7 +1397,10 @@ internal class NativeStatsPanel(
             for (c in 0 until cells.length()) {
                 val cell =
                     if (cells.isNull(c)) {
-                        text("")
+                        LinearLayout(activity).apply {
+                            minimumHeight = dp(58)
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        }
                     } else {
                         val d = cells.getJSONObject(c)
                         val day = d.getString("day")
@@ -1075,27 +1429,65 @@ internal class NativeStatsPanel(
                         val fgColor = if (met) ui.paper else if (active) ui.primary else ui.secondary
                         val borderCol = if (isToday || met) ui.primary else ui.hairline
                         val strokeW = if (isToday) 2 else 1
-                        button(day.takeLast(2)) { load(day) }.apply {
-                            minimumWidth = dp(48)
-                            minWidth = dp(48)
-                            minimumHeight = dp(48)
-                            minHeight = dp(48)
-                            setPadding(dp(2), dp(6), dp(2), dp(6))
-                            typeface = NativeUi.monoTypeface(met || active || isToday)
-                            fontFeatureSettings = "tnum"
-                            setTextColor(
-                                android.content.res.ColorStateList(
-                                    arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
-                                    intArrayOf(ui.paper, fgColor),
-                                ),
+                        val baseCellDrawable: android.graphics.drawable.Drawable =
+                            if (active && !met && !isToday) {
+                                val box = ui.shape(fill, borderCol, 1)
+                                val bar = android.graphics.drawable.GradientDrawable().apply { setColor(ui.primary) }
+                                android.graphics.drawable.LayerDrawable(arrayOf(box, bar)).apply {
+                                    setLayerHeight(1, dp(2))
+                                    setLayerGravity(1, android.view.Gravity.BOTTOM)
+                                }
+                            } else {
+                                ui.shape(fill, borderCol, strokeW)
+                            }
+                        val fgStates =
+                            android.content.res.ColorStateList(
+                                arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
+                                intArrayOf(ui.paper, fgColor),
                             )
+                        val subFgStates =
+                            android.content.res.ColorStateList(
+                                arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
+                                intArrayOf(ui.paper, if (met) ui.paper else ui.secondary),
+                            )
+                        LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            gravity = android.view.Gravity.CENTER
+                            minimumHeight = dp(58)
+                            isClickable = true
+                            isFocusable = true
                             this.background =
                                 android.graphics.drawable.StateListDrawable().apply {
                                     addState(intArrayOf(android.R.attr.state_pressed), ui.shape(ui.primary, ui.primary, 2))
                                     addState(intArrayOf(android.R.attr.state_focused), ui.shape(fill, ui.primary, 2))
-                                    addState(intArrayOf(), ui.shape(fill, borderCol, strokeW))
+                                    addState(intArrayOf(), baseCellDrawable)
                                 }
+                            setPadding(dp(2), dp(6), dp(2), dp(6))
                             contentDescription = "$day ($statusTag): ${duration(sec)}"
+                            setOnClickListener { if (!closed && !saving) load(day) }
+                            addView(
+                                TextView(activity).apply {
+                                    text = day.takeLast(2)
+                                    textSize = 13.5f
+                                    typeface = NativeUi.monoTypeface(met || active || isToday)
+                                    fontFeatureSettings = "tnum"
+                                    gravity = android.view.Gravity.CENTER
+                                    isDuplicateParentStateEnabled = true
+                                    setTextColor(fgStates)
+                                },
+                            )
+                            addView(
+                                TextView(activity).apply {
+                                    text = if (sec > 0.0) compactDuration(sec) else "·"
+                                    textSize = 11f
+                                    typeface = NativeUi.monoTypeface(false)
+                                    fontFeatureSettings = "tnum"
+                                    gravity = android.view.Gravity.CENTER
+                                    isDuplicateParentStateEnabled = true
+                                    setTextColor(subFgStates)
+                                    setPadding(0, dp(2), 0, 0)
+                                },
+                            )
                         }
                     }
                 row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply { if (c < cells.length() - 1) marginEnd = dp(6) })
@@ -1306,6 +1698,8 @@ internal class NativeStatsPanel(
             }
         }
 
+        private fun leftLabelWidthPx(): Float = dp(22).toFloat()
+
         private fun dayAt(
             x: Float,
             y: Float,
@@ -1314,9 +1708,11 @@ internal class NativeStatsPanel(
             val range = sliceRange(width)
             val span = (range.last - range.first + 1).coerceAtLeast(1)
             val topBand = dp(18).toFloat()
-            val cell = minOf(dp(14).toFloat(), width.toFloat() / span)
-            if (y < topBand) return null
-            val colOffset = (x / cell).toInt()
+            val leftLabelW = leftLabelWidthPx()
+            val availW = (width - leftLabelW).coerceAtLeast(1f)
+            val cell = minOf(dp(22).toFloat(), availW / span)
+            if (x < leftLabelW || y < topBand) return null
+            val colOffset = ((x - leftLabelW) / cell).toInt()
             val rowOffset = ((y - topBand) / cell).toInt()
             val colIdx = range.first + colOffset
             if (colIdx !in range || rowOffset !in 0..6) return null
@@ -1329,7 +1725,19 @@ internal class NativeStatsPanel(
             widthMeasureSpec: Int,
             heightMeasureSpec: Int,
         ) {
-            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), resolveSize(dp(124), heightMeasureSpec))
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            val desiredH =
+                if (w > 0 && columns.length() > 0) {
+                    val range = sliceRange(w)
+                    val span = (range.last - range.first + 1).coerceAtLeast(1)
+                    val leftLabelW = leftLabelWidthPx()
+                    val availW = (w - leftLabelW).coerceAtLeast(1f)
+                    val cell = minOf(dp(22).toFloat(), availW / span)
+                    (dp(18) + cell * 7f + dp(6)).toInt()
+                } else {
+                    dp(140)
+                }
+            setMeasuredDimension(w, resolveSize(desiredH, heightMeasureSpec))
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -1338,11 +1746,21 @@ internal class NativeStatsPanel(
             val range = sliceRange(width)
             val span = (range.last - range.first + 1).coerceAtLeast(1)
             val topBand = dp(18).toFloat()
-            val cell = minOf(dp(14).toFloat(), width.toFloat() / span)
+            val leftLabelW = leftLabelWidthPx()
+            val availW = (width - leftLabelW).coerceAtLeast(1f)
+            val cell = minOf(dp(22).toFloat(), availW / span)
             val inset = dp(1).toFloat().coerceAtLeast(1f)
             paint.typeface = NativeUi.monoTypeface(false)
-            paint.textSize = 11f * resources.displayMetrics.scaledDensity
+            paint.textSize = 10.5f * resources.displayMetrics.scaledDensity
+            val weekdayLabels = if (english) listOf("M", "", "W", "", "F", "", "S") else listOf("一", "", "三", "", "五", "", "日")
+            paint.style = Paint.Style.FILL
+            paint.color = ui.secondary
             paint.textAlign = Paint.Align.LEFT
+            for (r in weekdayLabels.indices) {
+                if (weekdayLabels[r].isNotEmpty()) {
+                    canvas.drawText(weekdayLabels[r], 0f, topBand + r * cell + cell * 0.72f, paint)
+                }
+            }
             var lastMonth = ""
             var lastLabelX = -1000f
             val minLabelGap = dp(28).toFloat()
@@ -1378,9 +1796,9 @@ internal class NativeStatsPanel(
                                 2 -> ui.secondary
                                 else -> ui.primary
                             }
-                        val left = drawX * cell + inset
+                        val left = leftLabelW + drawX * cell + inset
                         val top = topBand + y * cell + inset
-                        val right = (drawX + 1) * cell - inset
+                        val right = leftLabelW + (drawX + 1) * cell - inset
                         val bottom = topBand + (y + 1) * cell - inset
                         paint.style = Paint.Style.FILL
                         canvas.drawRect(left, top, right, bottom, paint)
@@ -1401,7 +1819,7 @@ internal class NativeStatsPanel(
                         }
                     }
                 }
-                val labelX = drawX * cell + inset
+                val labelX = leftLabelW + drawX * cell + inset
                 if (monthSample.isNotEmpty() && monthSample != lastMonth && labelX - lastLabelX >= minLabelGap) {
                     paint.style = Paint.Style.FILL
                     paint.color = ui.secondary

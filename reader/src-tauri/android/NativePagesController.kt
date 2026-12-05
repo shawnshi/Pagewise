@@ -4322,39 +4322,95 @@ internal class NativePagesController(
     ) : View(activity) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
+        private fun formatScaleLabel(seconds: Long): String =
+            when {
+                seconds >= 3600L -> String.format(Locale.ROOT, "%.1f h", seconds / 3600.0)
+                seconds >= 60L -> "${seconds / 60L} min"
+                else -> "${seconds} s"
+            }
+
+        private fun formatBarPeak(seconds: Double): String {
+            val whole = seconds.toLong().coerceAtLeast(0L)
+            val mins = whole / 60L
+            return when {
+                whole < 60L -> "${whole}s"
+                mins >= 60L -> "${mins / 60L}h${mins % 60L}m"
+                else -> "${mins}m"
+            }
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             if (values.isEmpty() || width <= 0) return
             val max = values.maxOf { it.second }.coerceAtLeast(1.0)
             val step = width.toFloat() / values.size
-            paint.color = this@NativePagesController.foreground
+            val bgColor = this@NativePagesController.background
+            val fgColor = this@NativePagesController.foreground
+            val divColor = NativeUi.divider(bgColor)
+            val secColor = NativeUi.secondary(bgColor)
             paint.typeface = NativeUi.monoTypeface(false)
-            paint.textSize = 14f * resources.displayMetrics.scaledDensity
+            paint.textSize = 11.5f * resources.displayMetrics.scaledDensity
             val metrics = paint.fontMetrics
-            val base = height - (metrics.bottom - metrics.top) - dp(12)
-            val topInset = (metrics.bottom - metrics.top) + dp(12)
+            val labelH = metrics.bottom - metrics.top
+            val base = height - labelH - dp(12)
+            val topInset = labelH + dp(14)
+            val chartH = (base - topInset).coerceAtLeast(0f)
+
+            // Reference horizontal gridlines at 100% max and 50% mid
+            val strokePx = dp(1).toFloat().coerceAtLeast(1f)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = strokePx
+            paint.color = divColor
+            canvas.drawLine(0f, topInset, width.toFloat(), topInset, paint)
+            val midY = topInset + chartH * 0.5f
+            canvas.drawLine(0f, midY, width.toFloat(), midY, paint)
+
+            // Scale labels on top-left and mid-left
+            paint.style = Paint.Style.FILL
             paint.textAlign = Paint.Align.LEFT
+            paint.color = secColor
             val maxSec = max.toLong()
-            val maxLabel =
-                when {
-                    maxSec >= 3600L -> String.format(Locale.ROOT, "%.1f h", max / 3600.0)
-                    maxSec >= 60L -> "${(maxSec / 60L)} min"
-                    else -> "${maxSec} s"
-                }
-            canvas.drawText(maxLabel, 0f, -metrics.top, paint)
+            canvas.drawText(formatScaleLabel(maxSec), 0f, topInset - dp(4), paint)
+            if (maxSec >= 120L) {
+                canvas.drawText(formatScaleLabel(maxSec / 2L), 0f, midY - dp(4), paint)
+            }
+
+            // Bottom axis baseline
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = strokePx
+            paint.color = fgColor
+            canvas.drawLine(0f, base, width.toFloat(), base, paint)
+
+            // Clamped proportional bars, empty day baseline ticks, and peak annotations
+            val barWidth = minOf((step - dp(4)).coerceAtLeast(dp(3).toFloat()), dp(26).toFloat())
+            val peakIdx = values.indices.maxByOrNull { values[it].second } ?: -1
+            val showAllPeaks = values.size <= 10
             val labelWidth = values.maxOf { paint.measureText(it.first) }
-            val stride =
-                kotlin.math
-                    .ceil((labelWidth + dp(12)) / step)
-                    .toInt()
-                    .coerceAtLeast(1)
-            paint.textAlign = Paint.Align.CENTER
+            val stride = kotlin.math.ceil((labelWidth + dp(12)) / step).toInt().coerceAtLeast(1)
+
+            paint.style = Paint.Style.FILL
             values.forEachIndexed { i, value ->
-                val left = i * step + dp(3)
-                val right = (i + 1) * step - dp(3)
-                val top = base - (base - topInset).coerceAtLeast(0f) * (value.second / max).toFloat()
-                canvas.drawRect(left, top, right.coerceAtLeast(left + 1), base, paint)
-                if (i % stride == 0) canvas.drawText(value.first, (left + right) / 2, height - metrics.bottom, paint)
+                val cx = (i + 0.5f) * step
+                val left = cx - barWidth / 2f
+                val right = cx + barWidth / 2f
+                if (value.second <= 0.0) {
+                    paint.color = divColor
+                    canvas.drawRect(left, base - dp(2), right, base, paint)
+                } else {
+                    val rawTop = base - chartH * (value.second / max).toFloat()
+                    val top = minOf(rawTop, base - dp(2))
+                    paint.color = fgColor
+                    canvas.drawRect(left, top, right, base, paint)
+                    if (showAllPeaks || i == peakIdx) {
+                        paint.textAlign = Paint.Align.CENTER
+                        canvas.drawText(formatBarPeak(value.second), cx, (top - dp(4)).coerceAtLeast(-metrics.top), paint)
+                    }
+                }
+                if (i % stride == 0) {
+                    paint.color = secColor
+                    paint.textAlign = Paint.Align.CENTER
+                    canvas.drawText(value.first, cx, height - metrics.bottom, paint)
+                }
             }
         }
     }
@@ -4428,7 +4484,7 @@ internal class NativePagesController(
                 val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
                 val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
                 "v${info.versionName} ($code)"
-            }.getOrDefault("v2.8.4")
+            }.getOrDefault("v2.8.5")
         about.addView(
             text("Pagewise · Android · $pkgVersion", 16f, true).apply {
                 fontFeatureSettings = "tnum"

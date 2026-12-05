@@ -96,6 +96,129 @@ internal class NativeStatsSettingsUi(
             )
         }
 
+    fun editorialMetricHero(
+        value: String,
+        label: String,
+    ): View =
+        column().apply {
+            addView(
+                note(label).apply {
+                    textSize = 12f
+                    typeface = NativeUi.monoTypeface(false)
+                    setTextColor(secondary)
+                    setPadding(0, 0, 0, dp(2))
+                },
+            )
+            addView(
+                text(value, 44f).apply {
+                    typeface = NativeUi.editorialTypeface(true)
+                    fontFeatureSettings = "'tnum' 1"
+                    setPadding(0, dp(2), 0, dp(4))
+                    text =
+                        SpannableString(value).apply {
+                            Regex("\\b(?:h|min|s)\\b").findAll(value).forEach {
+                                setSpan(RelativeSizeSpan(.42f), it.range.first, it.range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            }
+                        }
+                    contentDescription = "$label: $value"
+                },
+            )
+        }
+
+    fun editorialSection(
+        title: String? = null,
+        trailing: View? = null,
+        topRule: Boolean = true,
+    ): LinearLayout =
+        column().apply {
+            setPadding(0, dp(if (topRule) 16 else 8), 0, dp(16))
+            if (topRule) {
+                val fill = GradientDrawable().apply { setColor(paper) }
+                val rule = GradientDrawable().apply { setColor(hairline) }
+                this.background =
+                    android.graphics.drawable.LayerDrawable(arrayOf(fill, rule)).apply {
+                        setLayerHeight(1, dp(1))
+                        setLayerGravity(1, Gravity.TOP)
+                    }
+            }
+            if (title != null || trailing != null) {
+                addView(
+                    LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, 0, 0, dp(10))
+                        if (title != null) {
+                            addView(
+                                TextView(context).apply {
+                                    text = title
+                                    textSize = 18f
+                                    typeface = NativeUi.editorialTypeface(true)
+                                    setTextColor(primary)
+                                },
+                                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                            )
+                        } else {
+                            addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+                        }
+                        if (trailing != null) {
+                            addView(trailing)
+                        }
+                    },
+                )
+            }
+        }
+
+    fun editorialKpiCell(
+        title: String,
+        value: String,
+        hint: String = "",
+        showEndDivider: Boolean = false,
+    ): LinearLayout =
+        column().apply {
+            setPadding(dp(4), dp(4), dp(12), dp(4))
+            if (showEndDivider) {
+                val fill = GradientDrawable().apply { setColor(paper) }
+                val rule = GradientDrawable().apply { setColor(hairline) }
+                this.background =
+                    android.graphics.drawable.LayerDrawable(arrayOf(fill, rule)).apply {
+                        setLayerWidth(1, dp(1))
+                        setLayerGravity(1, Gravity.END)
+                        setLayerInset(1, 0, dp(4), 0, dp(4))
+                    }
+            }
+            addView(
+                note(title).apply {
+                    textSize = 11.5f
+                    typeface = NativeUi.monoTypeface(false)
+                    fontFeatureSettings = "tnum"
+                    setPadding(0, 0, 0, dp(2))
+                },
+            )
+            addView(
+                text(value, 22f, true).apply {
+                    typeface = NativeUi.editorialTypeface(true)
+                    fontFeatureSettings = "tnum"
+                    setPadding(0, 0, 0, dp(2))
+                    text =
+                        SpannableString(value).apply {
+                            Regex("(?:\\b(?:h|min|s)\\b|天|本/篇)").findAll(value).forEach {
+                                setSpan(RelativeSizeSpan(.62f), it.range.first, it.range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            }
+                        }
+                },
+            )
+            if (hint.isNotEmpty()) {
+                addView(
+                    note(hint).apply {
+                        textSize = 11.5f
+                        typeface = NativeUi.monoTypeface(false)
+                        fontFeatureSettings = "tnum"
+                        setPadding(0, dp(2), 0, 0)
+                    },
+                )
+            }
+        }
+
     fun factBox(
         title: String,
         value: String,
