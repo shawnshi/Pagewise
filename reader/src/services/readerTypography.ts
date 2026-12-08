@@ -172,6 +172,8 @@ export function getDisplayModeCSS(
       letter-spacing: ${px(settings.letterSpacing)} !important;
       overflow-wrap: break-word;
       word-break: normal;
+      orphans: 1;
+      widows: 1;
     }
     p[data-pw-paragraph] span:not(${PROTECTED_FONT_RUNS.map(selector => `${selector}, ${selector} *`).join(', ')}) {
       font-size: inherit !important;

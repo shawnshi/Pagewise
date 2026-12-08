@@ -653,9 +653,8 @@ const typographyPage = computed(() => {
     calibration: settings.typographyCalibration, dpr: typographyDpr.value, textScale: typographyTextScale.value })
 })
 const typographyBottomInset = computed(() => {
-  const page = typographyPage.value
-  const floor = (lateModes.value?.einkActive.value || portraitView.value) ? 56 : 24
-  return Math.max(floor, page ? page.bottom - page.top : 0)
+  if (effectiveFlow.value !== 'scrolled') return 0
+  return (lateModes.value?.einkActive.value || portraitView.value) ? 20 : 12
 })
 
 /** Portrait flowable pages use page edges; explicit percent margins take precedence over ruler defaults. */
@@ -686,8 +685,11 @@ function layoutGeometry() {
   const page = typographyPage.value
   const inlineEdge = page && (effectiveTypography.value.overriddenFields.includes('gap') || settings.reader.gap !== 6)
     ? width * prefs.gap / 100 : page?.inline ?? 0
-  const margin = page ? `${page.top}px` : portrait && readerLayout.value.flow === 'scrolled'
-    ? (phone ? '12px' : '20px') : (phone ? '36px' : '48px')
+  const margin = page
+    ? `${page.calibrated ? page.top : Math.max(24, Math.min(36, Math.round(page.top * 0.72)))}px`
+    : portrait && readerLayout.value.flow === 'scrolled'
+      ? (phone ? '12px' : '20px')
+      : (phone ? '28px' : '34px')
   return {
     gap: page ? '0%' : `${spacing ? spacing.gapPercent : prefs.gap}%`,
     maxInline: `${Math.min(page ? Math.max(120, width - inlineEdge * 2) : spacing?.maxInlineSize ?? 720,
@@ -729,6 +731,7 @@ function applyPrefs(strict = false) {
     const dockedNarrow = panel.value !== 'none' && (container.value?.clientWidth ?? 9999) < 680
     view.renderer.setAttribute('max-column-count', String((modes.forceSingleColumn.value || dockedNarrow) ? 1 : layout.maxColumnCount))
     view.renderer.setAttribute('margin', geo.margin)
+    view.renderer.setAttribute('max-block-size', '4096px')
     for (const { doc } of view.renderer.getContents?.() ?? []) {
       prepareTypographyDocument(doc, bookTypographyContext.value, effectiveTypography.value.profile)
       applyTypographyDocumentMode(doc, prefs.displayMode)
@@ -965,17 +968,19 @@ function updateMarginals() {
   })
   // 左下: 本章剩余; 右下: 页码 / 百分比 + 静默时钟。双栏时分居左右两栏, 单栏时同一行两端对齐
   const feet: HTMLElement[] = r.feet
-  // 打字机 / 歌词运行时, 页脚留白给阅读模式的状态条用
-  const guiding = modes.progressActive.value
-  const left = policy.footLeft && !guiding ? chapterLeftText.value : ''
-  const rawRight = policy.footRight && !guiding ? progressText.value : ''
+  // 打字机 / 歌词或底栏工具条展开时让出页脚, 避免与底部工具条重叠或截半
+  const suppressFoot = modes.progressActive.value || barsVisible.value
+  const left = policy.footLeft && !suppressFoot ? chapterLeftText.value : ''
+  const rawRight = policy.footRight && !suppressFoot ? progressText.value : ''
   const right = rawRight && readerClock.value ? `${rawRight} · ${readerClock.value}` : rawRight
   feet.forEach((el, idx) => {
+    if (el.parentElement) el.parentElement.style.alignItems = 'flex-end'
     el.style.display = 'flex'
     el.style.fontSize = marginalSize
     el.style.fontVariantNumeric = 'tabular-nums'
     el.style.opacity = '0.68'
-    el.style.paddingTop = '3px'
+    el.style.paddingTop = '4px'
+    el.style.paddingBottom = '6px'
     el.style.gap = '1em'
     const wantLeft = idx === 0 && left
     const wantRight = idx === feet.length - 1 && right
@@ -1053,6 +1058,7 @@ const chapterLeftText = computed(() => {
   return chapterLeft.value > 0 ? t('reader.chapterPagesLeft', { n: chapterLeft.value }) : t('reader.chapterLastPage')
 })
 watch(() => effectiveReader.value.progressDisplay, () => updateMarginals())
+watch(barsVisible, () => updateMarginals())
 
 function loadPageMeasure() {
   try {

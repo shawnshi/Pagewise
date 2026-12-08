@@ -277,6 +277,22 @@ test('Phase F (E-Ink Reading Stage & Editorial Design 10x): marginals, hairline 
   const tocVue = read('src/components/TocList.vue')
   assert.ok(tocVue.includes('border-inline-start-color: var(--text)'), 'TocList.vue must use crisp monochrome active indicator')
   assert.ok(tocVue.includes('border-bottom: 1px solid'), 'TocList.vue must include editorial hairline separator rhythm')
+
+  for (const token of [
+    "setAttribute('max-block-size', '4096px')",
+    'watch(barsVisible, () => updateMarginals())',
+    "alignItems = 'flex-end'",
+    "if (effectiveFlow.value !== 'scrolled') return 0",
+  ]) {
+    assert.ok(readerVue.includes(token), `ReaderView.vue missing EPUB bottom margin fix: ${token}`)
+  }
+
+  const readerThemeTs = read('src/services/readerTheme.ts')
+  const readerTypoTs = read('src/services/readerTypography.ts')
+  for (const fileText of [readerThemeTs, readerTypoTs]) {
+    assert.ok(fileText.includes('orphans: 1'), 'EPUB typography CSS must include orphans: 1')
+    assert.ok(fileText.includes('widows: 1'), 'EPUB typography CSS must include widows: 1')
+  }
 })
 
 test('Phase G (Native Editorial Design System 10x): borderless underline tabs, single hairline control rails, outlined row CTAs & commonplace book notes', () => {

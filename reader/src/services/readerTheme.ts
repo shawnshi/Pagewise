@@ -99,7 +99,7 @@ export function getReaderCSS(
       ${letterSpacing > 0 ? `letter-spacing: ${Math.min(0.5, letterSpacing)}em;` : ''}
     }
     body { background: none !important; }
-    ${displayMode === 'publisher' ? '' : `p, li, blockquote, dd { line-height: ${lineHeight}; }`}
+    ${displayMode === 'publisher' ? '' : `p, li, blockquote, dd { line-height: ${lineHeight}; orphans: 1; widows: 1; }`}
     a:any-link { color: ${colors.link}; }
     /* 脚注弹出场景保持可读 */
     aside[epub|type~="footnote"] { background: ${colors.bg}; }
