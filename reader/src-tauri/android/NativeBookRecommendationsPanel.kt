@@ -358,48 +358,75 @@ internal class NativeBookRecommendationsPanel(
         controls.clear()
         preferenceControls.clear()
         root.removeAllViews()
-        val filter =
-            CheckBox(activity).apply {
-                text = tr("仅看未开始（无应用内阅读记录）", "Not started only (no app reading records)")
-                setTextColor(ink)
-                buttonTintList =
-                    android.content.res.ColorStateList
-                        .valueOf(ink)
-                minimumHeight = NativeUi.dp(activity, 48)
-                isChecked = onlyNotStarted
-                isEnabled = !loading && !writing && !aiBusy
-                setOnCheckedChangeListener { _, checked ->
-                    if (!loading && !writing && !aiBusy) {
-                        onlyNotStarted = checked
-                        load(true)
-                    }
+        val topRail =
+            NativeActionFlow(activity).apply {
+                background = NativeUi.bottomRuleBackground(activity, surface)
+                setPadding(NativeUi.dp(activity, 2), NativeUi.dp(activity, 4), NativeUi.dp(activity, 2), NativeUi.dp(activity, 8))
+            }
+        val onlyUnstartedBtn =
+            NativeUi.button(
+                activity,
+                (if (onlyNotStarted) "● " else "○ ") + tr("仅看未开始", "Not started only"),
+                ink,
+                surface,
+            ) {
+                if (!loading && !writing && !aiBusy) {
+                    onlyNotStarted = !onlyNotStarted
+                    load(true)
                 }
+            }.apply {
+                NativeUi.styleEditorialRailItem(this, onlyNotStarted, ink, surface)
+                textSize = 13f
+                contentDescription = tr("仅看未开始（无应用内阅读记录）", "Not started only (no app reading records)")
+                controls.add(this to false)
             }
-        ;root.addView(filter)
-        val confirmBox =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                visibility = if (confirmClear) View.VISIBLE else View.GONE
-            }
-        confirmBox.addView(text(tr("只清空推荐负反馈，不修改书籍、进度或其他设置。", "Clears only recommendation feedback, not books, progress or other settings.")))
-        actions(
-            confirmBox,
-            button("确认清空", "Confirm clear", true) { clearFeedback() }.also { preferenceControls.add(it) },
-            button("取消", "Cancel") {
-                confirmClear = false
-                confirmBox.visibility = View.GONE
+        topRail.addView(onlyUnstartedBtn)
+        topRail.addView(NativeUi.railSeparator(activity, surface))
+        topRail.addView(
+            button("刷新推荐", "Refresh recommendations") { load(true) }.apply {
+                NativeUi.styleEditorialRailItem(this, false, ink, surface)
+                textSize = 13f
             },
         )
-        actions(
-            root,
-            button("刷新推荐", "Refresh recommendations") { load(true) },
-            button("清空推荐负反馈", "Clear recommendation feedback", true) {
+        topRail.addView(NativeUi.railSeparator(activity, surface))
+        topRail.addView(
+            button("清空负反馈", "Clear feedback", true) {
                 confirmClear = !confirmClear
-                confirmBox.visibility = if (confirmClear) View.VISIBLE else View.GONE
-            }.also { preferenceControls.add(it) },
+                paint()
+            }.apply {
+                NativeUi.styleEditorialRailItem(this, confirmClear, ink, surface)
+                textSize = 13f
+                preferenceControls.add(this)
+            },
         )
-        root.addView(confirmBox)
-        if (loading) root.addView(text(tr("正在读取馆藏元数据并计算本地推荐…", "Reading metadata and computing local recommendations…")))
+        root.addView(topRail)
+        if (confirmClear) {
+            val confirmBox =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = NativeUi.bottomRuleBackground(activity, surface)
+                    setPadding(NativeUi.dp(activity, 8), NativeUi.dp(activity, 10), NativeUi.dp(activity, 8), NativeUi.dp(activity, 10))
+                }
+            confirmBox.addView(
+                text(tr("只清空推荐负反馈，不修改书籍、进度或其他设置。", "Clears only recommendation feedback, not books, progress or other settings."), 13f),
+            )
+            val confirmActions = NativeActionFlow(activity)
+            confirmActions.addView(
+                NativeUi.outlinedActionButton(activity, tr("确认清空", "Confirm clear"), ink, surface) { clearFeedback() }.also {
+                    controls.add(it to true)
+                    preferenceControls.add(it)
+                },
+            )
+            confirmActions.addView(
+                NativeUi.outlinedActionButton(activity, tr("取消", "Cancel"), ink, surface) {
+                    confirmClear = false
+                    paint()
+                }.also { controls.add(it to false) },
+            )
+            confirmBox.addView(confirmActions)
+            root.addView(confirmBox)
+        }
+        if (loading) root.addView(NativeUi.wireframeSkeleton(activity, surface, ink, tr("正在读取馆藏元数据并计算本地推荐…", "Reading metadata and computing local recommendations…"), rows = 2))
         if (error.isNotEmpty()) root.addView(text(error).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE })
         if (notice.isNotEmpty()) root.addView(text(notice).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE })
         val data = result
@@ -419,32 +446,35 @@ internal class NativeBookRecommendationsPanel(
             val sources =
                 data.optJSONArray("sources") ?: JSONArray()
             root.addView(
-                text(basis + ": " + (0 until sources.length()).joinToString(" · ") { sources.getJSONObject(it).getString("title") }),
+                text(basis + "：" + (0 until sources.length()).joinToString(" · ") { sources.getJSONObject(it).getString("title") }, 13f).apply {
+                    setTextColor(NativeUi.secondary(surface))
+                },
             )
             for (key in listOf("related", "extended")) {
                 val rows = data.getJSONArray(key)
                 root.addView(
-                    text(
+                    NativeUi.editorialSectionHeader(
+                        activity,
                         (if (key == "related") tr("相关阅读", "Related reading") else tr("拓展阅读", "Extended reading")) + " (${rows.length()})",
-                        17f,
-                        true,
-                    ).apply {
-                        typeface = NativeUi.editorialTypeface(true)
-                    },
+                        ink,
+                        surface,
+                        topRule = true,
+                    ),
                 )
-                if (rows.length() ==
-                    0
-                ) {
+                if (rows.length() == 0) {
                     root.addView(
                         text(
                             tr(
                                 "没有足够可靠的馆藏关联，不以弱相关条目凑数。完善分类、主题或简介后可刷新。",
                                 "No sufficiently grounded library matches; no weak filler. Add categories, topics or descriptions and refresh.",
                             ),
-                        ),
+                            13.5f,
+                        ).apply {
+                            setTextColor(NativeUi.secondary(surface))
+                        },
                     )
                 }
-                for (i in 0 until rows.length())root.addView(card(rows.getJSONObject(i)))
+                for (i in 0 until rows.length()) root.addView(card(rows.getJSONObject(i)))
             }
             if (allCards().isNotEmpty()) {
                 root.addView(
@@ -453,27 +483,35 @@ internal class NativeBookRecommendationsPanel(
                             "本地词项向量与规则不上传数据。AI 操作会向当前服务发送本次参考书与候选的题名、作者、分类、主题及简介摘要，不发送阅读轨迹、正文或笔记。理由未经事实核验。",
                             "Local lexical vectors and rules upload nothing. AI sends only this set's titles, authors, categories, topics and description excerpts, never reading history, book text or notes. Reasons are unverified.",
                         ),
-                    ),
+                        12.5f,
+                    ).apply {
+                        setTextColor(NativeUi.secondary(surface))
+                        setPadding(0, NativeUi.dp(activity, 12), 0, NativeUi.dp(activity, 6))
+                    },
                 )
+                val aiActions = NativeActionFlow(activity)
                 if (aiBusy) {
-                    actions(
-                        root,
-                        button("取消 AI 请求", "Cancel AI request") {
+                    aiActions.addView(
+                        NativeUi.outlinedActionButton(activity, tr("取消 AI 请求", "Cancel AI request"), ink, surface) {
                             request(
                                 "action.recommendationsCancel",
                                 JSONObject().put("requestId", aiRequest).put("token", data.getString("token")).put("discardContext", false),
                             ) { _, _ -> }
-                            aiRequest =
-                                ""
+                            aiRequest = ""
                             aiEpoch++
                             aiBusy = false
                             notice = message("cancelled")
                             paint()
-                        },
+                        }.also { controls.add(it to false) },
                     )
                 } else {
-                    actions(root, button("发送书目摘要生成 AI 理由", "Send book summaries for AI reasons", true) { explain() })
+                    aiActions.addView(
+                        NativeUi.outlinedActionButton(activity, tr("发送书目摘要生成 AI 理由", "Send book summaries for AI reasons"), ink, surface) {
+                            explain()
+                        }.also { controls.add(it to true) },
+                    )
                 }
+                root.addView(aiActions)
             }
         }
         for ((view, mutating)in controls) {
@@ -486,7 +524,12 @@ internal class NativeBookRecommendationsPanel(
     private fun card(card: JSONObject): View {
         val book = card.getJSONObject("book")
         val id = book.getString("id")
-        val panel = NativeUi.card(activity, surface, 14)
+        val panel =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = NativeUi.bottomRuleBackground(activity, surface)
+                setPadding(NativeUi.dp(activity, 2), NativeUi.dp(activity, 14), NativeUi.dp(activity, 2), NativeUi.dp(activity, 14))
+            }
         val identity = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         if (book.optBoolean("hasCover")) {
             val coverFrame =
@@ -520,18 +563,11 @@ internal class NativeBookRecommendationsPanel(
                 typeface = NativeUi.editorialTypeface(true)
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, 0, 0, NativeUi.dp(activity, 2))
                 setTextIsSelectable(true)
             },
         )
         val authorText = book.optString("author").ifBlank { tr("未知作者", "Unknown author") }
-        info.addView(
-            text(authorText, 13f).apply {
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setTextColor(NativeUi.secondary(surface))
-                setTextIsSelectable(true)
-            },
-        )
         val state =
             when (book.optString("readingStatus")) {
                 "wanted" -> tr("想读", "Want to read")
@@ -543,71 +579,86 @@ internal class NativeBookRecommendationsPanel(
                 else -> tr("状态未知", "Status unknown")
             }
         val progress = book.optDouble("progress", Double.NaN)
+        val progressStr = if (progress.isFinite() && progress in 0.0..1.0) " · ${(progress * 100).toInt()}%" else ""
         info.addView(
-            text(state + (if (progress.isFinite() && progress in 0.0..1.0) " · ${(progress * 100).toInt()}%" else "")).apply {
-                typeface = NativeUi.monoTypeface(false)
+            text("$authorText · $state$progressStr", 13f).apply {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 fontFeatureSettings = "tnum"
+                setTextColor(NativeUi.secondary(surface))
+                setPadding(0, NativeUi.dp(activity, 2), 0, NativeUi.dp(activity, 4))
+                setTextIsSelectable(true)
             },
         )
-        if (card.optInt("recordCount") >
-            1
-        ) {
+        if (card.optInt("recordCount") > 1) {
             info.addView(
-                text(tr("同题名／明确分卷记录", "Same-title / explicitly numbered records") + ": " + card.optInt("recordCount")).apply {
+                text(tr("同题名／明确分卷记录", "Same-title / explicitly numbered records") + ": " + card.optInt("recordCount"), 12f).apply {
                     fontFeatureSettings = "tnum"
+                    setTextColor(NativeUi.secondary(surface))
+                    setPadding(0, 0, 0, NativeUi.dp(activity, 2))
                 },
             )
         }
         identity.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
         panel.addView(identity)
-        panel.addView(
-            text(tr("来源", "From") + ": 《" + card.getString("sourceTitle") + "》").apply {
-                textSize = 13f
-                setTextColor(NativeUi.secondary(surface))
-            },
-        )
         val aiSuffix =
             if (card.optString("reasonKind") == "ai") {
                 tr("〔AI，未核验〕", " [AI, unverified]")
             } else {
                 ""
             }
-        panel.addView(
-            text(tr("推荐理由", "Recommendation reason") + ": " + card.getString("reason") + aiSuffix).apply {
-                textSize = 13f
+        val reasonBox =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = NativeUi.dp(activity, 8)
+                    bottomMargin = NativeUi.dp(activity, 6)
+                }
+            }
+        reasonBox.addView(
+            View(activity).apply { setBackgroundColor(NativeUi.divider(surface)) },
+            LinearLayout.LayoutParams(NativeUi.dp(activity, 3), -1),
+        )
+        reasonBox.addView(
+            text("《" + card.getString("sourceTitle") + "》 → " + card.getString("reason") + aiSuffix, 13.5f).apply {
+                setPadding(NativeUi.dp(activity, 10), NativeUi.dp(activity, 2), 0, NativeUi.dp(activity, 2))
                 setTextIsSelectable(true)
             },
+            LinearLayout.LayoutParams(0, -2, 1f),
+        )
+        panel.addView(reasonBox)
+        val rowActions = NativeActionFlow(activity)
+        rowActions.addView(
+            NativeUi.outlinedActionButton(activity, tr("查看详情", "View details"), ink, surface) {
+                if (!writing) navigate(id)
+            }.also { controls.add(it to false) },
         )
         val wanted =
-            button(
-                if (book.optString("readingStatus") ==
-                    "wanted"
-                ) {
-                    "已在想读"
-                } else {
-                    "加入想读"
-                },
-                if (book.optString("readingStatus") ==
-                    "wanted"
-                ) {
-                    "Already wanted"
-                } else {
-                    "Want to read"
-                },
-                true,
-            ) { mutate("wanted", card) }
+            NativeUi.outlinedActionButton(
+                activity,
+                if (book.optString("readingStatus") == "wanted") tr("已在想读", "Already wanted") else tr("加入想读", "Want to read"),
+                ink,
+                surface,
+            ) { mutate("wanted", card) }.also { controls.add(it to true) }
         if (book.optString("readingStatus") == "wanted" || !canAddWanted) wanted.visibility = View.GONE
-        actions(
-            panel,
-            button("查看详情", "View details") {
-                if (!writing) navigate(id)
-            },
-            wanted,
+        rowActions.addView(wanted)
+        rowActions.addView(
             button("不感兴趣", "Not interested", true) {
                 mutate("not-interested", card)
+            }.apply {
+                NativeUi.styleEditorialRailItem(this, false, ink, surface)
+                textSize = 13f
             },
-            button("关联不符", "Not related", true) { mutate("unrelated", card) },
         )
+        rowActions.addView(
+            button("关联不符", "Not related", true) {
+                mutate("unrelated", card)
+            }.apply {
+                NativeUi.styleEditorialRailItem(this, false, ink, surface)
+                textSize = 13f
+            },
+        )
+        panel.addView(rowActions)
         return panel
     }
 

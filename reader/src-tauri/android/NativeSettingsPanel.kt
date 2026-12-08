@@ -174,7 +174,14 @@ internal class NativeSettingsPanel(
                 section: LinearLayout,
             ) {
                 section.removeAllViews()
-                section.addView(ui.heading(title))
+                section.addView(
+                    ui.heading(title).apply {
+                        textSize = 20f
+                        background = NativeUi.bottomRuleBackground(activity, this@NativeSettingsPanel.background)
+                        setPadding(0, ui.dp(2), 0, ui.dp(10))
+                        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(8) }
+                    },
+                )
                 extraSections[group]?.let { extra ->
                     (extra.parent as? android.view.ViewGroup)?.removeView(extra)
                     section.addView(extra)
@@ -192,6 +199,11 @@ internal class NativeSettingsPanel(
                     val previewLs = readerCfg.optDouble("letterSpacing", 0.0).toFloat().coerceIn(0f, 0.3f)
                     val previewJustify = readerCfg.optBoolean("justify", false)
                     val previewFont = readerCfg.optString("fontFamily", "serif")
+                    val einkOn = preferences.optJSONObject("readingMode")?.optJSONObject("eink")?.optBoolean("enabled") == true
+                    val flowPaged = readerCfg.optString("flow", "paginated") != "scrolled"
+                    val themeLight = readerCfg.optString("theme", "light") == "light"
+                    val maxCols = readerCfg.optInt("maxColumnCount", 1)
+                    val pdfPaged = preferences.optJSONObject("pdf")?.optString("mode") == "paged"
                     val alignLabel = if (previewJustify) tr("两端对齐", "Justify") else tr("左对齐", "Left")
                     val previewTypeface =
                         when {
@@ -199,27 +211,42 @@ internal class NativeSettingsPanel(
                             previewFont.contains("mono", ignoreCase = true) -> NativeUi.monoTypeface(false)
                             else -> NativeUi.editorialTypeface(false)
                         }
+                    val specimenTop = GradientDrawable().apply { setColor(ui.paper) }
+                    val specimenRuleTop = GradientDrawable().apply { setColor(ui.hairline) }
+                    val specimenRuleBottom = GradientDrawable().apply { setColor(ui.hairline) }
+                    val specimenLeftInk = GradientDrawable().apply { setColor(ui.primary) }
+                    val specimenBg =
+                        android.graphics.drawable.LayerDrawable(arrayOf(specimenTop, specimenRuleTop, specimenRuleBottom, specimenLeftInk)).apply {
+                            setLayerHeight(1, ui.dp(1))
+                            setLayerGravity(1, android.view.Gravity.TOP)
+                            setLayerHeight(2, ui.dp(1))
+                            setLayerGravity(2, android.view.Gravity.BOTTOM)
+                            setLayerWidth(3, ui.dp(3))
+                            setLayerGravity(3, android.view.Gravity.START)
+                            setLayerInset(3, 0, ui.dp(12), 0, ui.dp(12))
+                        }
                     val sandbox =
                         ui.column().apply {
-                            background = ui.shape(ui.paper, ui.hairline, 1)
-                            setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
-                            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(14) }
+                            background = specimenBg
+                            setPadding(ui.dp(14), ui.dp(12), ui.dp(8), ui.dp(6))
+                            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(10) }
                             addView(
                                 LinearLayout(activity).apply {
                                     orientation = LinearLayout.HORIZONTAL
+                                    gravity = android.view.Gravity.CENTER_VERTICAL
                                     addView(
                                         TextView(activity).apply {
-                                            text = tr("中英文混排实时校准沙盒", "Typography Calibration Sandbox")
-                                            textSize = 12f
+                                            text = tr("排版校准样张 · SPECIMEN", "TYPOGRAPHY SPECIMEN")
+                                            textSize = 11.5f
                                             typeface = NativeUi.monoTypeface(true)
-                                            setTextColor(ui.primary)
+                                            setTextColor(ui.secondary)
                                         },
                                         LinearLayout.LayoutParams(0, -2, 1f),
                                     )
                                     addView(
                                         TextView(activity).apply {
                                             text = String.format(java.util.Locale.ROOT, "%.0fsp · %.1fx · %s", previewSize, previewLh, alignLabel)
-                                            textSize = 12f
+                                            textSize = 11.5f
                                             typeface = NativeUi.monoTypeface(false)
                                             fontFeatureSettings = "tnum"
                                             setTextColor(ui.secondary)
@@ -238,14 +265,18 @@ internal class NativeSettingsPanel(
                                         justificationMode = android.text.Layout.JUSTIFICATION_MODE_INTER_WORD
                                     }
                                     setTextColor(ui.body)
-                                    setPadding(0, ui.dp(8), 0, ui.dp(8))
+                                    setPadding(0, ui.dp(10), 0, ui.dp(8))
                                 },
                             )
-                            val quickTuneRow = NativeActionFlow(activity)
+                            val quickTuneRow =
+                                NativeActionFlow(activity).apply {
+                                    setPadding(0, ui.dp(2), 0, ui.dp(4))
+                                }
                             quickTuneRow.addView(
                                 button("A−") {
                                     stepReadingSetting(fields, "reading", "reader.fontSize", -1.0)
                                 }.apply {
+                                    NativeUi.styleEditorialRailItem(this, false, ink, this@NativeSettingsPanel.background)
                                     textSize = 13f
                                     isEnabled = previewSize > 12f
                                 },
@@ -254,14 +285,17 @@ internal class NativeSettingsPanel(
                                 button("A+") {
                                     stepReadingSetting(fields, "reading", "reader.fontSize", 1.0)
                                 }.apply {
+                                    NativeUi.styleEditorialRailItem(this, false, ink, this@NativeSettingsPanel.background)
                                     textSize = 13f
                                     isEnabled = previewSize < 64f
                                 },
                             )
+                            quickTuneRow.addView(NativeUi.railSeparator(activity, this@NativeSettingsPanel.background))
                             quickTuneRow.addView(
                                 button(tr("行距 −", "Line −")) {
                                     stepReadingSetting(fields, "reading", "reader.lineHeight", -0.1)
                                 }.apply {
+                                    NativeUi.styleEditorialRailItem(this, false, ink, this@NativeSettingsPanel.background)
                                     textSize = 13f
                                     isEnabled = previewLh > 1.05f
                                 },
@@ -270,6 +304,7 @@ internal class NativeSettingsPanel(
                                 button(tr("行距 +", "Line +")) {
                                     stepReadingSetting(fields, "reading", "reader.lineHeight", 0.1)
                                 }.apply {
+                                    NativeUi.styleEditorialRailItem(this, false, ink, this@NativeSettingsPanel.background)
                                     textSize = 13f
                                     isEnabled = previewLh < 2.95f
                                 },
@@ -277,9 +312,25 @@ internal class NativeSettingsPanel(
                             addView(quickTuneRow)
                         }
                     section.addView(sandbox)
-                    section.addView(ui.note(tr("快捷阅读预设", "Quick reading presets")))
-                    val presetFlow = NativeActionFlow(activity).apply { setPadding(0, 0, 0, ui.dp(8)) }
-                    presetFlow.addView(
+                    val presetRail =
+                        NativeActionFlow(activity).apply {
+                            background = NativeUi.bottomRuleBackground(activity, this@NativeSettingsPanel.background)
+                            setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(8))
+                            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(6) }
+                        }
+                    presetRail.addView(
+                        TextView(activity).apply {
+                            text = tr("快捷预设", "Presets")
+                            textSize = 12f
+                            typeface = NativeUi.monoTypeface(false)
+                            setTextColor(ui.secondary)
+                            setPadding(ui.dp(4), ui.dp(10), ui.dp(6), ui.dp(10))
+                        },
+                    )
+                    val isEinkPreset = einkOn && flowPaged && themeLight
+                    val isLargePreset = kotlin.math.abs(previewSize - 22f) < 0.5f && kotlin.math.abs(previewLh - 1.8f) < 0.05f && maxCols == 1
+                    val isAcademicPreset = kotlin.math.abs(previewSize - 16f) < 0.5f && kotlin.math.abs(previewLh - 1.5f) < 0.05f && maxCols == 2 && pdfPaged
+                    presetRail.addView(
                         button(tr("墨水屏专注", "E-Ink Focus")) {
                             applyReadingPreset(
                                 fields,
@@ -290,9 +341,13 @@ internal class NativeSettingsPanel(
                                     "reader.theme" to "light",
                                 ),
                             )
-                        }.apply { textSize = 13f },
+                        }.apply {
+                            NativeUi.styleEditorialRailItem(this, isEinkPreset, ink, this@NativeSettingsPanel.background)
+                            textSize = 13f
+                        },
                     )
-                    presetFlow.addView(
+                    presetRail.addView(NativeUi.railSeparator(activity, this@NativeSettingsPanel.background))
+                    presetRail.addView(
                         button(tr("大字护眼", "Large Print")) {
                             applyReadingPreset(
                                 fields,
@@ -303,9 +358,13 @@ internal class NativeSettingsPanel(
                                     "reader.maxColumnCount" to 1,
                                 ),
                             )
-                        }.apply { textSize = 13f },
+                        }.apply {
+                            NativeUi.styleEditorialRailItem(this, isLargePreset, ink, this@NativeSettingsPanel.background)
+                            textSize = 13f
+                        },
                     )
-                    presetFlow.addView(
+                    presetRail.addView(NativeUi.railSeparator(activity, this@NativeSettingsPanel.background))
+                    presetRail.addView(
                         button(tr("学术双栏", "Academic Two-Col")) {
                             applyReadingPreset(
                                 fields,
@@ -317,9 +376,12 @@ internal class NativeSettingsPanel(
                                     "pdf.mode" to "paged",
                                 ),
                             )
-                        }.apply { textSize = 13f },
+                        }.apply {
+                            NativeUi.styleEditorialRailItem(this, isAcademicPreset, ink, this@NativeSettingsPanel.background)
+                            textSize = 13f
+                        },
                     )
-                    section.addView(presetFlow)
+                    section.addView(presetRail)
                 }
                 if (group == "ai") {
                     section.addView(
@@ -335,12 +397,14 @@ internal class NativeSettingsPanel(
                         },
                     )
                     section.addView(
-                        text(
+                        ui.note(
                             tr(
                                 "只使用自有密钥；切换服务不复制密钥或新增伴读授权。",
                                 "Own keys only. Switching providers never copies keys or grants companion consent.",
                             ),
-                        ),
+                        ).apply {
+                            setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(8))
+                        },
                     )
                 }
                 for (i in 0 until fields.length()) {
@@ -363,6 +427,16 @@ internal class NativeSettingsPanel(
                         }
                     val display = if (rule.optBoolean("secret")) summary else optionLabel(rule, value)
                     val isBool = rule.optString("kind") == "boolean"
+                    val kind = rule.optString("kind")
+                    val opts = if (kind == "enum") rule.optJSONArray("options") else null
+                    val hasInlineEnum = kind == "enum" && opts != null && opts.length() in 2..5
+                    val currentNum =
+                        if (kind == "number" && !rule.optBoolean("secret")) {
+                            (value as? Number)?.toDouble() ?: value.toString().toDoubleOrNull()
+                        } else {
+                            null
+                        }
+                    val hasInlineNumber = currentNum != null
                     val badgeState =
                         if (!isBool) {
                             ""
@@ -382,7 +456,13 @@ internal class NativeSettingsPanel(
                             null
                         }
                     section.addView(
-                        ui.settingRow(label, display, badgeState, quickToggle) {
+                        ui.settingRow(
+                            label,
+                            display,
+                            badgeState,
+                            quickToggle,
+                            showBottomRule = !hasInlineEnum && !hasInlineNumber,
+                        ) {
                             if (!busy &&
                                 !closed
                             ) {
@@ -390,137 +470,170 @@ internal class NativeSettingsPanel(
                             }
                         },
                     )
-                    val kind = rule.optString("kind")
-                    if (kind == "enum") {
-                        val opts = rule.optJSONArray("options")
-                        if (opts != null && opts.length() in 2..5) {
-                            val chipRow =
-                                NativeActionFlow(activity).apply {
-                                    setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(8))
-                                }
-                            for (j in 0 until opts.length()) {
-                                val optVal = opts.get(j)
-                                val selectedOpt = optVal.toString() == value.toString()
-                                chipRow.addView(
-                                    button(optionLabel(rule, optVal)) {
-                                        if (!selectedOpt) quickPatchValue(rule, value, optVal)
-                                    }.apply {
-                                        NativeUi.styleTab(this, selectedOpt, ink, this@NativeSettingsPanel.background)
-                                        textSize = 13f
-                                        setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
-                                    },
-                                )
+                    if (hasInlineEnum && opts != null) {
+                        val chipRow =
+                            NativeActionFlow(activity).apply {
+                                background = NativeUi.bottomRuleBackground(activity, this@NativeSettingsPanel.background)
+                                setPadding(ui.dp(6), ui.dp(0), ui.dp(6), ui.dp(8))
                             }
-                            section.addView(chipRow)
+                        for (j in 0 until opts.length()) {
+                            val optVal = opts.get(j)
+                            val selectedOpt = optVal.toString() == value.toString()
+                            if (j > 0) chipRow.addView(NativeUi.railSeparator(activity, this@NativeSettingsPanel.background))
+                            chipRow.addView(
+                                button(optionLabel(rule, optVal)) {
+                                    if (!selectedOpt) quickPatchValue(rule, value, optVal)
+                                }.apply {
+                                    NativeUi.styleEditorialRailItem(this, selectedOpt, ink, this@NativeSettingsPanel.background)
+                                    textSize = 13f
+                                },
+                            )
                         }
-                    } else if (kind == "number" && !rule.optBoolean("secret")) {
-                        val currentNum = (value as? Number)?.toDouble() ?: value.toString().toDoubleOrNull()
+                        section.addView(chipRow)
+                    } else if (hasInlineNumber && currentNum != null) {
                         val minNum = rule.optDouble("min", 0.0)
                         val maxNum = rule.optDouble("max", 9999.0)
-                        if (currentNum != null) {
-                            val isInt = rule.optBoolean("integer")
-                            val step =
-                                when (key) {
-                                    "dailyGoalMinutes", "autoReadSeconds" -> 5.0
-                                    "lineHeight", "ttsRate" -> 0.1
-                                    "letterSpacing" -> 0.02
-                                    else -> 1.0
-                                }
-                            val decLabel =
-                                when {
-                                    step == 0.02 -> "−0.02"
-                                    step == 0.1 -> "−0.1"
-                                    else -> "−${step.toInt()}"
-                                }
-                            val incLabel =
-                                when {
-                                    step == 0.02 -> "+0.02"
-                                    step == 0.1 -> "+0.1"
-                                    else -> "+${step.toInt()}"
-                                }
-                            val valLabel =
-                                when {
-                                    isInt -> currentNum.toInt().toString()
-                                    step == 0.02 -> String.format(java.util.Locale.ROOT, "%.2f", currentNum)
-                                    else -> String.format(java.util.Locale.ROOT, "%.1f", currentNum)
-                                }
-                            val stepRow =
-                                LinearLayout(activity).apply {
-                                    orientation = LinearLayout.HORIZONTAL
-                                    gravity = android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL
-                                    setPadding(ui.dp(12), 0, ui.dp(12), ui.dp(8))
-                                }
-                            stepRow.addView(
-                                button(decLabel) {
+                        val isInt = rule.optBoolean("integer")
+                        val step =
+                            when (key) {
+                                "dailyGoalMinutes", "autoReadSeconds" -> 5.0
+                                "lineHeight", "ttsRate" -> 0.1
+                                "letterSpacing" -> 0.02
+                                else -> 1.0
+                            }
+                        val decLabel =
+                            when {
+                                step == 0.02 -> "−0.02"
+                                step == 0.1 -> "−0.1"
+                                else -> "−${step.toInt()}"
+                            }
+                        val incLabel =
+                            when {
+                                step == 0.02 -> "+0.02"
+                                step == 0.1 -> "+0.1"
+                                else -> "+${step.toInt()}"
+                            }
+                        val valLabel =
+                            when {
+                                isInt -> currentNum.toInt().toString()
+                                step == 0.02 -> String.format(java.util.Locale.ROOT, "%.2f", currentNum)
+                                else -> String.format(java.util.Locale.ROOT, "%.1f", currentNum)
+                            }
+                        val stepRow =
+                            LinearLayout(activity).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                gravity = android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL
+                                background = NativeUi.bottomRuleBackground(activity, this@NativeSettingsPanel.background)
+                                setPadding(ui.dp(8), 0, ui.dp(8), ui.dp(8))
+                            }
+                        stepRow.addView(
+                            NativeUi.outlinedActionButton(activity, decLabel, ink, this@NativeSettingsPanel.background) {
+                                if (!busy && !closed) {
                                     val candidate = (currentNum - step).coerceIn(minNum, maxNum)
                                     val nextVal: Any =
                                         if (isInt) candidate.toInt() else kotlin.math.round(candidate * 100.0) / 100.0
                                     if (nextVal.toString() != value.toString()) quickPatchValue(rule, value, nextVal)
-                                }.apply {
-                                    isEnabled = currentNum > minNum + 0.0001
-                                    fontFeatureSettings = "tnum"
-                                    textSize = 13f
-                                },
-                                LinearLayout.LayoutParams(-2, -2).apply { marginEnd = ui.dp(8) },
-                            )
-                            stepRow.addView(
-                                TextView(activity).apply {
-                                    text = valLabel
-                                    textSize = 13f
-                                    typeface = NativeUi.monoTypeface(true)
-                                    fontFeatureSettings = "tnum"
-                                    setTextColor(ui.primary)
-                                    setPadding(ui.dp(4), 0, ui.dp(12), 0)
-                                },
-                            )
-                            stepRow.addView(
-                                button(incLabel) {
+                                }
+                            }.apply {
+                                isEnabled = currentNum > minNum + 0.0001
+                                fontFeatureSettings = "tnum"
+                            },
+                            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = ui.dp(6) },
+                        )
+                        stepRow.addView(
+                            TextView(activity).apply {
+                                text = valLabel
+                                textSize = 14f
+                                typeface = NativeUi.monoTypeface(true)
+                                fontFeatureSettings = "tnum"
+                                setTextColor(ui.primary)
+                                setPadding(ui.dp(8), 0, ui.dp(8), 0)
+                            },
+                        )
+                        stepRow.addView(
+                            NativeUi.outlinedActionButton(activity, incLabel, ink, this@NativeSettingsPanel.background) {
+                                if (!busy && !closed) {
                                     val candidate = (currentNum + step).coerceIn(minNum, maxNum)
                                     val nextVal: Any =
                                         if (isInt) candidate.toInt() else kotlin.math.round(candidate * 100.0) / 100.0
                                     if (nextVal.toString() != value.toString()) quickPatchValue(rule, value, nextVal)
-                                }.apply {
-                                    isEnabled = currentNum < maxNum - 0.0001
-                                    fontFeatureSettings = "tnum"
-                                    textSize = 13f
-                                },
-                            )
-                            section.addView(stepRow)
-                        }
+                                }
+                            }.apply {
+                                isEnabled = currentNum < maxNum - 0.0001
+                                fontFeatureSettings = "tnum"
+                            },
+                        )
+                        section.addView(stepRow)
                     }
                 }
-                if (group == "library") section.addView(button(tr("藏书每页显示数量", "Library page size")) { libraryDisplay() })
+                if (group == "library") {
+                    val libActions = NativeActionFlow(activity).apply { setPadding(0, ui.dp(12), 0, 0) }
+                    libActions.addView(
+                        NativeUi.outlinedActionButton(activity, tr("藏书每页显示数量", "Library page size"), ink, this@NativeSettingsPanel.background) {
+                            if (!busy && !closed) libraryDisplay()
+                        },
+                    )
+                    section.addView(libActions)
+                }
                 if (group == "reading") {
-                    section.addView(
-                        button(tr("恢复默认排版", "Reset reader typography")) {
-                            confirmMutation(
-                                "settingsResetReader",
-                                tr(
-                                    "仅恢复默认阅读排版；书籍、批注、密钥及单书/语言配置保留。",
-                                    "Reset reader defaults only; books, notes, keys and book/language overrides remain.",
-                                ),
-                                tr("恢复默认排版", "Reset defaults"),
-                            )
+                    val readingActions = NativeActionFlow(activity).apply { setPadding(0, ui.dp(14), 0, ui.dp(4)) }
+                    readingActions.addView(
+                        NativeUi.outlinedActionButton(activity, tr("物理尺寸校准", "Physical display calibration"), ink, this@NativeSettingsPanel.background) {
+                            if (!busy && !closed) calibration()
                         },
                     )
-                    section.addView(button(tr("物理尺寸校准", "Physical display calibration")) { calibration() })
-                    section.addView(
-                        button(tr("清除显示校准", "Clear display calibration")) {
-                            confirmMutation(
-                                "settingsCalibrationClear",
-                                tr("清除手动尺标校准；不删除书籍或排版覆盖。", "Clear manual ruler calibration without deleting books or overrides."),
-                                tr("清除校准", "Clear calibration"),
-                            )
+                    readingActions.addView(
+                        NativeUi.outlinedActionButton(activity, tr("清除显示校准", "Clear display calibration"), ink, this@NativeSettingsPanel.background) {
+                            if (!busy && !closed) {
+                                confirmMutation(
+                                    "settingsCalibrationClear",
+                                    tr("清除手动尺标校准；不删除书籍或排版覆盖。", "Clear manual ruler calibration without deleting books or overrides."),
+                                    tr("清除校准", "Clear calibration"),
+                                )
+                            }
                         },
                     )
+                    readingActions.addView(
+                        NativeUi.outlinedActionButton(activity, tr("恢复默认排版", "Reset reader typography"), ink, this@NativeSettingsPanel.background) {
+                            if (!busy && !closed) {
+                                confirmMutation(
+                                    "settingsResetReader",
+                                    tr(
+                                        "仅恢复默认阅读排版；书籍、批注、密钥及单书/语言配置保留。",
+                                        "Reset reader defaults only; books, notes, keys and book/language overrides remain.",
+                                    ),
+                                    tr("恢复默认排版", "Reset defaults"),
+                                )
+                            }
+                        },
+                    )
+                    section.addView(readingActions)
                 }
                 if (group == "ai") {
-                    section.addView(button(tr("测试 AI 连接（发送 OK 请求）", "Test AI connection (send OK request)")) { probe("settingsTestAi") })
+                    val aiActions = NativeActionFlow(activity).apply { setPadding(0, ui.dp(14), 0, ui.dp(4)) }
+                    aiActions.addView(
+                        NativeUi.outlinedActionButton(activity, tr("测试 AI 连接（发送 OK 请求）", "Test AI connection (send OK request)"), ink, this@NativeSettingsPanel.background) {
+                            if (!busy && !closed) probe("settingsTestAi")
+                        },
+                    )
                     provider()?.optString("docsUrl")?.takeIf { it.isNotEmpty() }?.let { url ->
-                        section.addView(button(tr("服务商文档 / 获取密钥", "Provider documentation / keys")) { openLink(url, status) })
+                        aiActions.addView(
+                            NativeUi.outlinedActionButton(activity, tr("服务商文档 / 获取密钥", "Provider documentation / keys"), ink, this@NativeSettingsPanel.background) {
+                                if (!busy && !closed) openLink(url, status)
+                            },
+                        )
                     }
+                    section.addView(aiActions)
                 }
-                if (group == "network") section.addView(button(tr("测试代理连接", "Test proxy connection")) { probe("settingsTestProxy") })
+                if (group == "network") {
+                    val netActions = NativeActionFlow(activity).apply { setPadding(0, ui.dp(14), 0, ui.dp(4)) }
+                    netActions.addView(
+                        NativeUi.outlinedActionButton(activity, tr("测试代理连接", "Test proxy connection"), ink, this@NativeSettingsPanel.background) {
+                            if (!busy && !closed) probe("settingsTestProxy")
+                        },
+                    )
+                    section.addView(netActions)
+                }
             }
             for ((group, title) in listOf(
                 "general" to tr("通用", "General"),
@@ -534,7 +647,7 @@ internal class NativeSettingsPanel(
                 "about" to tr("关于", "About"),
             )) {
                 if (group in listOf("folder", "data", "about") && !extraSections.containsKey(group)) continue
-                val section = ui.card()
+                val section = ui.editorialSection(topRule = false)
                 root.addView(section)
                 onSection(group, section)
                 groupBuilders[group] = { buildGroup(group, title, section) }
@@ -854,7 +967,7 @@ internal class NativeSettingsPanel(
                     }, { code -> handlePatchFailure("eink", code) })
                 }
             }
-            section.addView(ui.settingRow(label, display, badgeState, toggleAction, toggleAction))
+            section.addView(ui.settingRow(label, display, badgeState, toggleAction, click = toggleAction))
             if (pathDot == "readingMode.eink.enabled") {
                 section.addView(
                     ui.note(
@@ -880,11 +993,20 @@ internal class NativeSettingsPanel(
             val tapKey = tapPath.getString(tapPath.length() - 1)
             val hasTap = tapParent != null && tapParent.has(tapKey)
             val currentTap = if (tapParent != null && tapParent.has(tapKey)) tapParent.optString(tapKey, "standard") else "standard"
-            section.addView(ui.note(tapRule.getString(if (english) "labelEn" else "label")))
-            val tapRow = NativeActionFlow(activity)
+            section.addView(
+                ui.note(tapRule.getString(if (english) "labelEn" else "label")).apply {
+                    setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(4))
+                },
+            )
+            val tapRow =
+                NativeActionFlow(activity).apply {
+                    background = NativeUi.bottomRuleBackground(activity, this@NativeSettingsPanel.background)
+                    setPadding(ui.dp(4), 0, ui.dp(4), ui.dp(8))
+                }
             val opts = tapRule.optJSONArray("options") ?: JSONArray().put("standard").put("left").put("right")
             for (i in 0 until opts.length()) {
                 val optVal = opts.getString(i)
+                if (i > 0) tapRow.addView(NativeUi.railSeparator(activity, this@NativeSettingsPanel.background))
                 tapRow.addView(
                     button(optionLabel(tapRule, optVal)) {
                         if (!busy && !closed && optVal != currentTap) {
@@ -900,7 +1022,8 @@ internal class NativeSettingsPanel(
                             }, { code -> handlePatchFailure("eink", code) })
                         }
                     }.apply {
-                        NativeUi.styleTab(this, optVal == currentTap, ink, this@NativeSettingsPanel.background)
+                        NativeUi.styleEditorialRailItem(this, optVal == currentTap, ink, this@NativeSettingsPanel.background)
+                        textSize = 13f
                     },
                 )
             }
@@ -919,10 +1042,20 @@ internal class NativeSettingsPanel(
         val gcRule = findRule(fields, "readingMode.eink.gcIntervalPages")
         val einkObj = preferences.optJSONObject("readingMode")?.optJSONObject("eink")
         val interval = einkObj?.optInt("gcIntervalPages", epd.optInt("gcIntervalPages", 10)) ?: epd.optInt("gcIntervalPages", 10)
-        section.addView(ui.note(tr("EPD 全屏清残影间隔（页数）", "EPD full-refresh (GC16) interval (pages)")))
-        val gcRow = NativeActionFlow(activity)
-        for (pages in listOf(0, 5, 10, 15, 20, 30)) {
-            val caption = if (pages == 0) tr("关闭（跟随系统）", "Off (System)") else "$pages" + tr(" 页", " p")
+        section.addView(
+            ui.note(tr("EPD 全屏清残影间隔（页数）", "EPD full-refresh (GC16) interval (pages)")).apply {
+                setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(4))
+            },
+        )
+        val gcRow =
+            NativeActionFlow(activity).apply {
+                background = NativeUi.bottomRuleBackground(activity, this@NativeSettingsPanel.background)
+                setPadding(ui.dp(4), 0, ui.dp(4), ui.dp(8))
+            }
+        val gcPages = listOf(0, 5, 10, 15, 20, 30)
+        gcPages.forEachIndexed { idx, pages ->
+            val caption = if (pages == 0) tr("关闭", "Off") else "$pages" + tr(" 页", " p")
+            if (idx > 0) gcRow.addView(NativeUi.railSeparator(activity, this@NativeSettingsPanel.background))
             gcRow.addView(
                 button(caption) {
                     if (gcRule != null) {
@@ -953,16 +1086,17 @@ internal class NativeSettingsPanel(
                     }
                 }.apply {
                     fontFeatureSettings = "tnum"
-                    NativeUi.styleTab(this, interval == pages, ink, this@NativeSettingsPanel.background)
+                    NativeUi.styleEditorialRailItem(this, interval == pages, ink, this@NativeSettingsPanel.background)
+                    textSize = 13f
                 },
             )
         }
         section.addView(gcRow)
         section.addView(
-            NativeUi.primaryButton(activity, tr("立即全屏清残影 (GC16)", "Full Screen Refresh Now (GC16)"), ink, background) {
+            NativeUi.outlinedActionButton(activity, tr("立即全屏清残影 (GC16)", "Full Screen Refresh Now (GC16)"), ink, background) {
                 mainActivity?.repaintManagementNow("gc")
             }.apply {
-                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = ui.dp(6); bottomMargin = ui.dp(10) }
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = ui.dp(10); bottomMargin = ui.dp(10) }
             },
         )
         if (fl.optBoolean("supported", false)) {
@@ -977,31 +1111,54 @@ internal class NativeSettingsPanel(
                     tr("前光亮度控制（冷光 $cold%）", "Frontlight Brightness (Cold $cold%)")
                 }
             section.addView(
-                ui.note(summary).apply {
-                    fontFeatureSettings = "tnum"
-                },
+                NativeUi.editorialSectionHeader(
+                    activity,
+                    summary,
+                    ink,
+                    background,
+                    topRule = true,
+                ),
             )
             val refreshEinkSection = {
                 section.removeAllViews()
-                section.addView(ui.heading(tr("墨水屏与硬件", "E-Ink & Hardware")))
+                section.addView(
+                    ui.heading(tr("墨水屏与硬件", "E-Ink & Hardware")).apply {
+                        textSize = 20f
+                        background = NativeUi.bottomRuleBackground(activity, this@NativeSettingsPanel.background)
+                        setPadding(0, ui.dp(2), 0, ui.dp(10))
+                        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(8) }
+                    },
+                )
                 renderEinkSchemaFields(section, fields)
                 renderEinkHardwareSection(section, fields)
                 repaint()
             }
-            val presetRow = NativeActionFlow(activity)
+            val presetRow =
+                NativeActionFlow(activity).apply {
+                    background = NativeUi.bottomRuleBackground(activity, this@NativeSettingsPanel.background)
+                    setPadding(ui.dp(2), 0, ui.dp(2), ui.dp(8))
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(8) }
+                }
             presetRow.addView(
-                button(if (flEnabled) tr("前光已开 · 点击关闭", "Light On · Tap Off") else tr("前光已关 · 点击开启", "Light Off · Tap On")) {
+                button(if (flEnabled) tr("前光已开", "Light On") else tr("前光已关", "Light Off")) {
                     bridge?.setFrontLightEnabled(!flEnabled)
                     refreshEinkSection()
-                }.apply { NativeUi.styleTab(this, flEnabled, ink, this@NativeSettingsPanel.background) },
+                }.apply {
+                    NativeUi.styleEditorialRailItem(this, flEnabled, ink, this@NativeSettingsPanel.background)
+                    textSize = 13f
+                },
             )
             if (ctmSupported) {
+                presetRow.addView(NativeUi.railSeparator(activity, this@NativeSettingsPanel.background))
                 presetRow.addView(
                     button(tr("日间清透", "Daylight")) {
                         bridge?.setFrontLightEnabled(true)
                         bridge?.setColdLightPercent(55)
                         bridge?.setWarmLightPercent(15)
                         refreshEinkSection()
+                    }.apply {
+                        NativeUi.styleEditorialRailItem(this, flEnabled && cold == 55 && warm == 15, ink, this@NativeSettingsPanel.background)
+                        textSize = 13f
                     },
                 )
                 presetRow.addView(
@@ -1010,81 +1167,107 @@ internal class NativeSettingsPanel(
                         bridge?.setColdLightPercent(15)
                         bridge?.setWarmLightPercent(75)
                         refreshEinkSection()
+                    }.apply {
+                        NativeUi.styleEditorialRailItem(this, flEnabled && cold == 15 && warm == 75, ink, this@NativeSettingsPanel.background)
+                        textSize = 13f
                     },
                 )
             }
-            section.addView(presetRow)
-            val stepSelectRow = NativeActionFlow(activity).apply { setPadding(0, ui.dp(4), 0, ui.dp(2)) }
-            stepSelectRow.addView(
-                ui.note(tr("调光步长：", "Step: ")).apply {
-                    setPadding(0, ui.dp(8), ui.dp(6), ui.dp(8))
+            presetRow.addView(NativeUi.railSeparator(activity, this@NativeSettingsPanel.background))
+            presetRow.addView(
+                TextView(activity).apply {
+                    text = tr("步长", "Step")
+                    textSize = 12f
+                    typeface = NativeUi.monoTypeface(false)
+                    setTextColor(ui.secondary)
+                    setPadding(ui.dp(4), ui.dp(10), ui.dp(2), ui.dp(10))
                 },
             )
             for (s in listOf(1, 5, 10)) {
-                stepSelectRow.addView(
+                presetRow.addView(
                     button("$s%") {
                         frontLightStep = s
                         refreshEinkSection()
                     }.apply {
                         fontFeatureSettings = "tnum"
-                        NativeUi.styleTab(this, frontLightStep == s, ink, this@NativeSettingsPanel.background)
+                        NativeUi.styleEditorialRailItem(this, frontLightStep == s, ink, this@NativeSettingsPanel.background)
+                        textSize = 13f
                     },
                 )
             }
-            section.addView(stepSelectRow)
-            val coldRow = NativeActionFlow(activity).apply { setPadding(0, ui.dp(6), 0, ui.dp(4)) }
-            coldRow.addView(
-                button(tr("冷光 −$frontLightStep%", "Cold −$frontLightStep%")) {
-                    bridge?.setColdLightPercent((cold - frontLightStep).coerceIn(0, 100))
-                    refreshEinkSection()
-                }.apply { isEnabled = cold > 0 },
-            )
-            coldRow.addView(
-                TextView(activity).apply {
-                    text = tr("冷光 $cold%", "Cold $cold%")
-                    textSize = 13f
-                    typeface = NativeUi.monoTypeface(true)
-                    fontFeatureSettings = "tnum"
-                    setTextColor(ui.primary)
+            section.addView(presetRow)
+            fun lightGaugeRow(
+                labelText: String,
+                percent: Int,
+                onDec: () -> Unit,
+                onInc: () -> Unit,
+            ): LinearLayout =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
                     gravity = android.view.Gravity.CENTER_VERTICAL
-                    setPadding(ui.dp(6), ui.dp(10), ui.dp(6), ui.dp(10))
-                },
-            )
-            coldRow.addView(
-                button(tr("冷光 +$frontLightStep%", "Cold +$frontLightStep%")) {
-                    bridge?.setFrontLightEnabled(true)
-                    bridge?.setColdLightPercent((cold + frontLightStep).coerceIn(0, 100))
-                    refreshEinkSection()
-                }.apply { isEnabled = cold < 100 },
-            )
-            section.addView(coldRow)
-            if (ctmSupported) {
-                val warmRow = NativeActionFlow(activity).apply { setPadding(0, ui.dp(2), 0, ui.dp(4)) }
-                warmRow.addView(
-                    button(tr("暖光 −$frontLightStep%", "Warm −$frontLightStep%")) {
-                        bridge?.setWarmLightPercent((warm - frontLightStep).coerceIn(0, 100))
+                    setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
+                    addView(
+                        TextView(activity).apply {
+                            text = labelText
+                            textSize = 13f
+                            typeface = NativeUi.monoTypeface(true)
+                            fontFeatureSettings = "tnum"
+                            setTextColor(ui.primary)
+                        },
+                        LinearLayout.LayoutParams(ui.dp(76), -2),
+                    )
+                    addView(
+                        ui.editorialFrontLightGauge(percent, flEnabled),
+                        LinearLayout.LayoutParams(0, -2, 1f).apply {
+                            marginStart = ui.dp(8)
+                            marginEnd = ui.dp(10)
+                        },
+                    )
+                    addView(
+                        NativeUi.outlinedActionButton(activity, "−$frontLightStep%", ink, this@NativeSettingsPanel.background) { onDec() }.apply {
+                            isEnabled = percent > 0
+                            fontFeatureSettings = "tnum"
+                        },
+                        LinearLayout.LayoutParams(-2, -2).apply { marginEnd = ui.dp(6) },
+                    )
+                    addView(
+                        NativeUi.outlinedActionButton(activity, "+$frontLightStep%", ink, this@NativeSettingsPanel.background) { onInc() }.apply {
+                            isEnabled = percent < 100
+                            fontFeatureSettings = "tnum"
+                        },
+                    )
+                }
+            section.addView(
+                lightGaugeRow(
+                    tr("冷光 $cold%", "Cold $cold%"),
+                    cold,
+                    {
+                        bridge?.setColdLightPercent((cold - frontLightStep).coerceIn(0, 100))
                         refreshEinkSection()
-                    }.apply { isEnabled = warm > 0 },
-                )
-                warmRow.addView(
-                    TextView(activity).apply {
-                        text = tr("暖光 $warm%", "Warm $warm%")
-                        textSize = 13f
-                        typeface = NativeUi.monoTypeface(true)
-                        fontFeatureSettings = "tnum"
-                        setTextColor(ui.primary)
-                        gravity = android.view.Gravity.CENTER_VERTICAL
-                        setPadding(ui.dp(6), ui.dp(10), ui.dp(6), ui.dp(10))
                     },
-                )
-                warmRow.addView(
-                    button(tr("暖光 +$frontLightStep%", "Warm +$frontLightStep%")) {
+                    {
                         bridge?.setFrontLightEnabled(true)
-                        bridge?.setWarmLightPercent((warm + frontLightStep).coerceIn(0, 100))
+                        bridge?.setColdLightPercent((cold + frontLightStep).coerceIn(0, 100))
                         refreshEinkSection()
-                    }.apply { isEnabled = warm < 100 },
+                    },
+                ),
+            )
+            if (ctmSupported) {
+                section.addView(
+                    lightGaugeRow(
+                        tr("暖光 $warm%", "Warm $warm%"),
+                        warm,
+                        {
+                            bridge?.setWarmLightPercent((warm - frontLightStep).coerceIn(0, 100))
+                            refreshEinkSection()
+                        },
+                        {
+                            bridge?.setFrontLightEnabled(true)
+                            bridge?.setWarmLightPercent((warm + frontLightStep).coerceIn(0, 100))
+                            refreshEinkSection()
+                        },
+                    ),
                 )
-                section.addView(warmRow)
             }
         }
     }
@@ -1116,7 +1299,12 @@ internal class NativeSettingsPanel(
         val nav =
             ui.column().apply {
                 setPadding(ui.dp(4), 0, ui.dp(4), ui.dp(16))
-                addView(ui.heading(tr("设置目录", "Settings directory")))
+                addView(
+                    ui.heading(tr("设置目录", "Settings directory")).apply {
+                        background = NativeUi.bottomRuleBackground(activity, this@NativeSettingsPanel.background)
+                        setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(10))
+                    },
+                )
             }
         val content = ui.column()
         val initialPosition = state.positions[state.group] ?: 0
@@ -1133,7 +1321,7 @@ internal class NativeSettingsPanel(
         val layout = NativeSettingsPageLayout(activity, navScroll, contentScroll).apply { directory = state.directory }
         pageLayout = layout
         pageUiState = state
-        val buttons = linkedMapOf<String, Button>()
+        val navItems = linkedMapOf<String, LinearLayout>()
 
         fun select(group: String) {
             if (closed || busy) return
@@ -1144,19 +1332,28 @@ internal class NativeSettingsPanel(
             state.directory = false
             layout.directory = false
             sections.forEach { (id, view) -> view.visibility = if (id == group) View.VISIBLE else View.GONE }
-            buttons.forEach { (id, button) -> ui.decorate(button, selected = id == group) }
+            navItems.forEach { (id, itemView) ->
+                val caption = captions.firstOrNull { it.first == id }?.second ?: id
+                ui.updateEditorialNavItem(itemView, caption, "", selected = id == group)
+                navSummaryUpdaters[id]?.invoke()
+            }
             content.post {
                 if (!closed && state.group == group) contentScroll.scrollTo(0, position)
                 restoring = false
             }
         }
         val backToDirBtn =
-            button(tr("返回设置目录", "Settings directory")) {
+            button(tr("← 返回设置目录", "← Settings directory")) {
                 if (!closed && !busy) {
                     state.directory = true
                     layout.directory = true
                     navScroll.requestFocus()
                 }
+            }.apply {
+                NativeUi.styleEditorialRailItem(this, false, ink, this@NativeSettingsPanel.background)
+                background = NativeUi.bottomRuleBackground(activity, this@NativeSettingsPanel.background)
+                gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(8) }
             }
         layout.onWideChanged = { isWide ->
             backToDirBtn.visibility = if (isWide) View.GONE else View.VISIBLE
@@ -1204,6 +1401,7 @@ internal class NativeSettingsPanel(
             LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
+                background = NativeUi.editorialSearchBackground(activity, this@NativeSettingsPanel.background)
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(10) }
             }
         val searchInput =
@@ -1211,6 +1409,8 @@ internal class NativeSettingsPanel(
                 hint = tr("搜索设置项（字号、前光、翻页、AI、代理…）", "Search settings (font, light, paging, AI…)")
                 textSize = 14f
                 isSingleLine = true
+                background = null
+                setPadding(ui.dp(6), ui.dp(10), ui.dp(6), ui.dp(10))
                 imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             }
         searchField = searchInput
@@ -1219,10 +1419,11 @@ internal class NativeSettingsPanel(
                 searchInput.setText("")
                 searchInput.clearFocus()
             }.apply {
-                textSize = 15f
+                NativeUi.styleEditorialRailItem(this, false, ink, this@NativeSettingsPanel.background)
+                textSize = 16f
                 visibility = View.GONE
             }
-        searchBoxRow.addView(searchInput, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = ui.dp(6) })
+        searchBoxRow.addView(searchInput, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = ui.dp(4) })
         searchBoxRow.addView(clearSearchBtn)
         content.addView(backToDirBtn)
         content.addView(searchBoxRow)
@@ -1233,17 +1434,13 @@ internal class NativeSettingsPanel(
         content.addView(searchResults)
         navSummaryUpdaters.clear()
         for ((id, caption) in captions) {
-            val action =
-                ui.button("$caption\n${groupSummaryText(id)}", selected = state.group == id) { select(id) }.apply {
-                    gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-                    setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8))
-                    setLineSpacing(ui.dp(2).toFloat(), 1.05f)
-                    textSize = 14f
-                }
-            navSummaryUpdaters[id] = { action.text = "$caption\n${groupSummaryText(id)}" }
-            action.contentDescription = tr("设置分类：", "Settings category: ") + caption
-            buttons[id] = action
-            nav.addView(action, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(6) })
+            val itemView =
+                ui.editorialNavItem(caption, groupSummaryText(id), selected = state.group == id) { select(id) }
+            navSummaryUpdaters[id] = {
+                ui.updateEditorialNavItem(itemView, caption, groupSummaryText(id), selected = state.group == id)
+            }
+            navItems[id] = itemView
+            nav.addView(itemView, LinearLayout.LayoutParams(-1, -2))
         }
         fun rebuildSearchResults() {
             val q = searchQuery.trim().lowercase(java.util.Locale.ROOT)
@@ -1261,7 +1458,7 @@ internal class NativeSettingsPanel(
             if (fields == null) return
             val groupNameMap = captions.toMap()
             var hits = 0
-            val card = ui.card(tr("匹配设置项", "Matching settings"))
+            val card = ui.editorialSection(tr("匹配设置项", "Matching settings"), topRule = false)
             for (i in 0 until fields.length()) {
                 val rule = fields.getJSONObject(i)
                 val path = rule.getJSONArray("path")

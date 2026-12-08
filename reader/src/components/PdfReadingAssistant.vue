@@ -230,18 +230,24 @@ async function send() {
 </template>
 
 <style scoped>
-.pdf-reading-assistant { position: fixed; z-index: 1000; inset: max(12px, env(safe-area-inset-top)) 12px auto auto; box-sizing: border-box; width: min(440px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; overscroll-behavior: contain; padding: 16px; border: 2px solid var(--border); background: var(--bg); color: var(--text); box-shadow: 0 4px 16px #0002; }
-.pdf-reading-assistant.docked { position: static; width: 100%; height: 100%; max-height: none; border-width: 0 0 0 2px; border-color: var(--border-strong); box-shadow: none; }
+.pdf-reading-assistant { position: fixed; z-index: 1000; inset: max(12px, env(safe-area-inset-top)) 12px auto auto; box-sizing: border-box; width: min(440px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; overscroll-behavior: contain; padding: 16px; border: 2px solid var(--border-strong); background: var(--bg); color: var(--text); box-shadow: none; }
+.pdf-reading-assistant.docked { position: static; width: 100%; height: 100%; max-height: none; display: flex; flex-direction: column; overflow: hidden; padding: 14px 16px; border-width: 0 0 0 1px; border-color: var(--border-strong); box-shadow: none; }
 :global(.pagewise-eink) .pdf-reading-assistant { box-shadow: none; border-radius: 0; border-color: var(--border-strong); color: var(--text); }
 :global(.pagewise-eink) .pdf-ai-message,
 :global(.pagewise-eink) .pdf-ai-message p { color: var(--text); }
-.pdf-ai-header, .pdf-ai-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.pdf-ai-field { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
+.pdf-ai-header, .pdf-ai-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
+.pdf-ai-header { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.pdf-ai-header strong { font-family: var(--font-serif); font-size: 16px; }
+.pdf-ai-actions { padding-top: 8px; border-top: 1px solid var(--border); }
+.pdf-ai-field { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; flex-shrink: 0; }
 .pdf-ai-field textarea { width: 100%; resize: vertical; min-height: 64px; white-space: pre-wrap; }
-.pdf-ai-scope, .pdf-ai-hint { font-size: 14px; line-height: 1.6; margin: 10px 0; }
-.pdf-ai-messages { max-height: 32vh; overflow-y: auto; overscroll-behavior: contain; }
+.pdf-ai-scope, .pdf-ai-hint { font-size: 13.5px; line-height: 1.55; margin: 8px 0; color: var(--text-2); flex-shrink: 0; }
+.pdf-ai-messages { max-height: 36vh; overflow-y: auto; overscroll-behavior: contain; }
+.pdf-reading-assistant.docked .pdf-ai-messages { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; }
 .pdf-ai-message { padding: 10px 0; border-bottom: 1px solid var(--border); }
-.pdf-ai-message strong { font-size: 15px; }
+.pdf-ai-message[data-role='user'] { border-inline-start: 3px solid var(--border); padding-inline-start: 10px; }
+.pdf-ai-message[data-role='assistant'] { border-inline-start: 3px solid var(--border-strong); padding-inline-start: 10px; }
+.pdf-ai-message strong { font-size: 13px; font-family: var(--font-mono); color: var(--text-2); }
 .pdf-ai-message p { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; font-size: 15px; }
 .pdf-ai-field span { font-size: 14px; font-weight: 600; }
 .pdf-ai-field textarea { width: 100%; resize: vertical; min-height: 64px; white-space: pre-wrap; font-size: 15px; }

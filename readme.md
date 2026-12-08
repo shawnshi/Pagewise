@@ -10,7 +10,7 @@
 
 ## 当前状态
 
-2.8.5 已完成构建与全量 131 项回归验证，核心「阅读统计」三大视图已于 **Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 完成逐屏像素实测核验：
+2.8.5 已完成「阅读统计」可视化重塑与全应用极简纸感（Editorial Paper & Ink）UI/交互统一，通过 `test-ux-10x-contracts.mjs`（Phase A–I，11/11）、原生 UI/布局测试（27/27）、前端构建与 Node 回归（163/163）及静态 APK 准入校验，并于 **BOOX Note X3 Pro（Android API 32, Carta 1200 墨水屏）** 完成 Release 保留数据覆盖安装与逐屏视觉核验：
 
 | 变体 | 桌面显示名称 | 包名 | 下载 |
 |---|---|---|---|
@@ -19,11 +19,11 @@
 
 ### 校验信息 (SHA-256)
 - **Release APK (`Pagewise-2.8.5-release.apk`)**:
-  `604e9177fa94fc64b426b01d8bf19bb79d8e6a930506fe741f799b7628b3dd0c`
+  `fa7358fddbb20942edc6cd7f4e45e95eef081643894f30b65db019289d81a3de`
 - **Debug APK (`Pagewise-2.8.5-debug.apk`)**:
-  `f10197d2b85fcf4b9bdf1aac03d725fa6c0341a9b58666f29c3919cfc9048f78`
+  `fefa9e0e0ff6e6965a3fa4271c85865e3488b2f6a5bd4a1f9aa21ca15f7ef536`
 
-### 2.8.5 核心演进：阅读统计 10x 极简纸感视觉与数据可视化升级
+### 2.8.5 核心演进：阅读统计可视化与全应用极简纸感 UI/交互统一
 
 1. **排版与无框 KPI 体系**：
    - 在 `NativeStatsSettingsUi` 新增 `editorialMetricHero`（`44f` 衬线主指标 + 紧凑单位缩放）、`editorialSection`（全宽纯纸分区 + `1dp` 顶部分割线与右侧摘要）及 `editorialKpiCell`（无四边框 + `1dp` 右侧垂直细线分隔）；
@@ -34,8 +34,14 @@
    - 期段与类型筛选项整合为单行细线导轨；`DailyBars` 新增最高值/半值水平网格参考线、极值柱顶数字注记、零读日基线刻度及限宽居中柱条；本期书目排行与逐日记录去除外围套框。
 4. **年历全宽热力图与双行月历**：
    - `YearHeatmap` 左侧补齐周几标尺（`一 / 三 / 五 / 日`），格尺寸动态自适应铺满宽屏并随切片自动算高；月历每格直显日期与阅读时长（如 `1m`、`16m`），修复首周空白占位格导致第 2–5 周日历行坍缩问题。
-5. **工程契约与测试闭环**：
-   - 在 `test-ux-10x-contracts.mjs` 新增 Phase H 契约测试，全部 10 组回归测试合计 **131 项通过**，并通过 `check-release.mjs` 版本一致性校验。
+5. **原生设置、书籍详情、推荐与离线手册全端纸感重构**：
+   - `NativeUi` 新增 `editorialSectionHeader`、`editorialDetailPair`、`editorialBackButton`，优化底栏选中标尺与 `NativeEinkDialog` 细线及按钮层级，并修复 `NativeActionFlow` 宽度膨胀与行内垂直居中；
+   - `NativeStatsSettingsUi` 与 `NativeSettingsPanel` 落地 `editorialNavItem` 左墨线导览、`1dp` 竖向分割线、无框 `editorialSection`、单行预设/微调导轨、排版校准样张与 `editorialFrontLightGauge` 冷暖双轨前光条；
+   - `NativePagesController` 与 `NativeBookRecommendationsPanel` 去双套框与封面黑底贴纸，重构详情著录区（`EX LIBRIS · 格式`、`editorialDetailPair`、主按钮前置与 `3dp` 墨线笔记行）、推荐单行控台与手册左轨及扁平表格。
+6. **Web 阅读器排版与伴读面板同步升级**：
+   - `TypographyPanel.vue`、`PagewiseCompanionCard.vue`、`PdfReadingAssistant.vue` 与 `main.css` 移除弥散阴影与圆角套框，落地 `3px` 左侧墨线、纯平 E-Ink 滑块、`2px` 焦点框、`@media (forced-colors: active)` 回退及 PDF 伴读全高消息区。
+7. **工程契约与实机验证闭环**：
+   - `test-ux-10x-contracts.mjs` 新增 Phase I 契约测试（11/11 通过），叠加原生 E-Ink/布局回归（27/27）、前端构建与 Node 测试（163/163）、静态 APK 准入及 `check-release.mjs --tag v2.8.5` 校验通过，并于 Note X3 Pro 完成无损覆盖安装与 Release 逐屏核验。
 
 ### 2.8.4 核心演进：极简纸感视觉体系与阅读 / 书库 / 笔记 10x 设计跃迁
 
@@ -215,9 +221,8 @@
 ```text
 Pagewise/
 ├── readme.md                   # 项目总说明
-├── design.md                   # 墨水屏核心设计规范
-├── boox_native_reader_design_specification.md # 文石原生阅读器规范
 ├── docs/                       # 架构设计与通用开发指南
+│   ├── pagewise_ui_ux_design_specification_v2_1.md # 墨水屏 UI/UX 设计规范
 │   ├── deployment.md           # 部署与签名全流程
 │   ├── device-admission.md     # 真机准入检查项
 │   ├── deployment-1.9-status.md# 1.9.0 基线回执

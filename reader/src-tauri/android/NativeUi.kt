@@ -442,7 +442,7 @@ internal object NativeUi {
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            minimumHeight = dp(context, 64)
+            minimumHeight = dp(context, 60)
             setPadding(dp(context, 4), dp(context, 4), dp(context, 4), dp(context, 6))
             val pressState =
                 StateListDrawable().apply {
@@ -485,7 +485,7 @@ internal object NativeUi {
                     visibility = if (selected) View.VISIBLE else View.INVISIBLE
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 },
-                LinearLayout.LayoutParams(dp(context, 32), dp(context, 3)).apply { bottomMargin = dp(context, 4) },
+                LinearLayout.LayoutParams(dp(context, 28), dp(context, 2)).apply { bottomMargin = dp(context, 4) },
             )
             addView(
                 ImageView(context).apply {
@@ -502,12 +502,12 @@ internal object NativeUi {
                     )
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 },
-                LinearLayout.LayoutParams(dp(context, 28), dp(context, 28)),
+                LinearLayout.LayoutParams(dp(context, 26), dp(context, 26)),
             )
             addView(
                 TextView(context).apply {
                     text = label
-                    textSize = 13f
+                    textSize = 12.5f
                     gravity = Gravity.CENTER
                     setLineSpacing(0f, 1.25f)
                     isDuplicateParentStateEnabled = true
@@ -906,6 +906,115 @@ internal object NativeUi {
         }
     }
 
+    fun editorialSectionHeader(
+        context: Context,
+        title: String,
+        ink: Int,
+        background: Int,
+        trailing: View? = null,
+        topRule: Boolean = true,
+    ): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            if (topRule) {
+                addView(
+                    View(context).apply {
+                        setBackgroundColor(divider(background))
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    },
+                    LinearLayout.LayoutParams(-1, dp(context, 1)).apply {
+                        topMargin = dp(context, 14)
+                        bottomMargin = dp(context, 12)
+                    },
+                )
+            }
+            addView(
+                LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, if (topRule) 0 else dp(context, 6), 0, dp(context, 8))
+                    addView(
+                        TextView(context).apply {
+                            text = title
+                            textSize = 17f
+                            typeface = editorialTypeface(true)
+                            setTextColor(ink)
+                            if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+                        },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                    )
+                    if (trailing != null) {
+                        addView(trailing)
+                    }
+                },
+            )
+        }
+
+    fun editorialDetailPair(
+        context: Context,
+        keyLabel: String,
+        valueText: String,
+        ink: Int,
+        background: Int,
+    ): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(context, 4), dp(context, 8), dp(context, 6))
+            addView(
+                TextView(context).apply {
+                    text = keyLabel
+                    textSize = 11.5f
+                    typeface = monoTypeface(false)
+                    fontFeatureSettings = "tnum"
+                    setTextColor(secondary(background))
+                    setPadding(0, 0, 0, dp(context, 2))
+                },
+            )
+            addView(
+                TextView(context).apply {
+                    text = valueText
+                    textSize = 14.5f
+                    fontFeatureSettings = "tnum"
+                    setTextColor(ink)
+                    setTextIsSelectable(true)
+                    setLineSpacing(0f, 1.35f)
+                },
+            )
+        }
+
+    fun editorialBackButton(
+        context: Context,
+        label: String,
+        ink: Int,
+        background: Int,
+        click: () -> Unit,
+    ): Button =
+        button(context, label, ink, background, click).apply {
+            val icon =
+                NativeUiIcon(context, "back", ink, pressedInk = surface(background)).apply {
+                    setBounds(0, 0, dp(context, 18), dp(context, 18))
+                }
+            setCompoundDrawablesRelative(icon, null, null, null)
+            compoundDrawablePadding = dp(context, 6)
+            minHeight = dp(context, 44)
+            minimumHeight = dp(context, 44)
+            minWidth = dp(context, 48)
+            minimumWidth = dp(context, 48)
+            setPadding(dp(context, 4), dp(context, 6), dp(context, 10), dp(context, 6))
+            this.background =
+                StateListDrawable().apply {
+                    addState(
+                        intArrayOf(android.R.attr.state_pressed),
+                        GradientDrawable().apply { setColor(ink) },
+                    )
+                    addState(
+                        intArrayOf(android.R.attr.state_focused),
+                        shape(context, background).apply { setStroke(dp(context, 2), ink) },
+                    )
+                    addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+                }
+        }
+
     fun section(
         context: Context,
         label: String,
@@ -1170,18 +1279,36 @@ internal class NativeActionFlow(
         widthMeasureSpec: Int,
         heightMeasureSpec: Int,
     ) {
-        val width = MeasureSpec.getSize(widthMeasureSpec)
-        val available = (width - paddingLeft - paddingRight).coerceAtLeast(0)
+        val widthMode = MeasureSpec.getMode(widthMeasureSpec)
+        val rawWidth = MeasureSpec.getSize(widthMeasureSpec)
+        val available =
+            if (widthMode == MeasureSpec.UNSPECIFIED) {
+                resources.displayMetrics.widthPixels.coerceAtLeast(1)
+            } else {
+                (rawWidth - paddingLeft - paddingRight).coerceAtLeast(0)
+            }
         val visible = (0 until childCount).map { getChildAt(it) }.filter { it.visibility != GONE }
         for (child in visible) {
-            child.measure(
-                MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST),
-                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
-            )
+            val lp = child.layoutParams
+            val childWSpec =
+                if (lp != null && lp.width >= 0) {
+                    MeasureSpec.makeMeasureSpec(lp.width.coerceAtMost(available), MeasureSpec.EXACTLY)
+                } else {
+                    MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST)
+                }
+            val childHSpec =
+                if (lp != null && lp.height >= 0) {
+                    MeasureSpec.makeMeasureSpec(lp.height, MeasureSpec.EXACTLY)
+                } else {
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                }
+            child.measure(childWSpec, childHSpec)
         }
         rects = nativeFlowRects(available, visible.map { NativeFlowSize(it.measuredWidth, it.measuredHeight) }, gap)
+        val contentWidth = (rects.maxOfOrNull { it.right } ?: 0) + paddingLeft + paddingRight
+        val desiredWidth = if (widthMode == MeasureSpec.EXACTLY) rawWidth else contentWidth
         val height = (rects.maxOfOrNull { it.bottom } ?: 0) + paddingTop + paddingBottom
-        setMeasuredDimension(resolveSize(width, widthMeasureSpec), resolveSize(height, heightMeasureSpec))
+        setMeasuredDimension(resolveSize(desiredWidth, widthMeasureSpec), resolveSize(height, heightMeasureSpec))
     }
 
     override fun onLayout(
@@ -1194,11 +1321,14 @@ internal class NativeActionFlow(
         val visible = (0 until childCount).map { getChildAt(it) }.filter { it.visibility != GONE }
         val width = (right - left - paddingLeft - paddingRight).coerceAtLeast(0)
         val rowWidths = rects.groupBy { it.top }.mapValues { entry -> entry.value.maxOf { it.right } }
+        val rowHeights = rects.groupBy { it.top }.mapValues { entry -> entry.value.maxOf { it.bottom - it.top } }
         visible.forEachIndexed { index, child ->
             val rect = rects.getOrNull(index) ?: return@forEachIndexed
             val shift = if (centerRows) ((width - rowWidths.getValue(rect.top)) / 2).coerceAtLeast(0) else 0
+            val childH = rect.bottom - rect.top
+            val dy = ((rowHeights[rect.top] ?: childH) - childH) / 2
             val x = if (layoutDirection == LAYOUT_DIRECTION_RTL) width - rect.right - shift else rect.left + shift
-            child.layout(paddingLeft + x, paddingTop + rect.top, paddingLeft + x + rect.right - rect.left, paddingTop + rect.bottom)
+            child.layout(paddingLeft + x, paddingTop + rect.top + dy, paddingLeft + x + rect.right - rect.left, paddingTop + rect.top + dy + childH)
         }
     }
 }
@@ -1726,6 +1856,11 @@ internal class NativeEinkDialog(
                 setPadding(0, 0, 0, NativeUi.dp(activity, 10))
                 if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
             }
+        val titleRule =
+            View(activity).apply {
+                setBackgroundColor(NativeUi.divider(this@NativeEinkDialog.background))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
         scrollView =
             NativeUi.configureEinkScroll(
                 ScrollView(activity).apply {
@@ -1737,9 +1872,15 @@ internal class NativeEinkDialog(
                                 NativeUi.dp(activity, 18),
                                 NativeUi.dp(activity, 14),
                                 NativeUi.dp(activity, 18),
-                                NativeUi.dp(activity, 10),
+                                NativeUi.dp(activity, 12),
                             )
                             addView(heading)
+                            addView(
+                                titleRule,
+                                LinearLayout.LayoutParams(-1, NativeUi.dp(activity, 1)).apply {
+                                    bottomMargin = NativeUi.dp(activity, 12)
+                                },
+                            )
                             addView(innerContent)
                         },
                     )
@@ -1751,7 +1892,7 @@ internal class NativeEinkDialog(
                     if (which == BUTTON_POSITIVE && captions.size > 1) {
                         NativeUi.primaryButton(activity, caption, ink, background) { dismiss() }
                     } else {
-                        NativeUi.button(activity, caption, ink, background) { dismiss() }
+                        NativeUi.outlinedActionButton(activity, caption, ink, background) { dismiss() }
                     }
                 which to
                     btn.apply {
@@ -1765,9 +1906,16 @@ internal class NativeEinkDialog(
             }
         val footer =
             NativeActionFlow(activity).apply {
+                val fill = NativeUi.shape(activity, this@NativeEinkDialog.background, false)
+                val topRule = GradientDrawable().apply { setColor(NativeUi.divider(this@NativeEinkDialog.background)) }
+                this.background =
+                    android.graphics.drawable.LayerDrawable(arrayOf(fill, topRule)).apply {
+                        setLayerHeight(1, NativeUi.dp(activity, 1))
+                        setLayerGravity(1, Gravity.TOP)
+                    }
                 setPadding(
                     NativeUi.dp(activity, 14),
-                    NativeUi.dp(activity, 8),
+                    NativeUi.dp(activity, 10),
                     NativeUi.dp(activity, 14),
                     NativeUi.dp(activity, 10),
                 )

@@ -373,6 +373,8 @@ internal class NativePagesController(
             "写想法" to "Write thought",
             "筛选与排序" to "Filter & sort",
             "全部记录" to "All records",
+            "著录档案" to "Catalog record",
+            "移除此书" to "Remove book",
         )[zh]
             ?: zh
     }
@@ -1063,7 +1065,7 @@ internal class NativePagesController(
             }
         if (!rootPage) {
             toolbar.addView(
-                NativeUi.iconTextButton(activity, label("返回"), "back", foreground, background) { navigate("@back") },
+                NativeUi.editorialBackButton(activity, label("返回"), foreground, background) { navigate("@back") },
             )
         }
         toolbar.addView(
@@ -1077,19 +1079,14 @@ internal class NativePagesController(
                         pages.getValue(page)
                     },
                 ),
-                when (page) {
-                    "book" -> 16f
-                    "manual" -> 20f
-                    "stats", "settings" -> 26f
-                    else -> 22f
-                },
+                if (page in listOf("book", "manual")) 18f else 22f,
                 true,
             ).apply {
                 pageTitle = this
                 maxLines = if (page in listOf("library", "stats", "settings")) Int.MAX_VALUE else 1
                 setTypeface(Typeface.SERIF, Typeface.BOLD)
                 ellipsize = TextUtils.TruncateAt.END
-                setPadding(if (rootPage) 0 else dp(12), 0, dp(8), 0)
+                setPadding(if (rootPage) 0 else dp(10), 0, dp(8), 0)
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
@@ -1128,8 +1125,8 @@ internal class NativePagesController(
         shell.addView(header)
         shell.addView(
             View(activity).apply {
-                setBackgroundColor(NativeUi.border(this@NativePagesController.background))
-                layoutParams = LinearLayout.LayoutParams(-1, dp(2))
+                setBackgroundColor(NativeUi.divider(this@NativePagesController.background))
+                layoutParams = LinearLayout.LayoutParams(-1, dp(1))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             },
         )
@@ -1159,8 +1156,8 @@ internal class NativePagesController(
         }
         shell.addView(
             View(activity).apply {
-                setBackgroundColor(NativeUi.border(this@NativePagesController.background))
-                layoutParams = LinearLayout.LayoutParams(-1, dp(2))
+                setBackgroundColor(NativeUi.divider(this@NativePagesController.background))
+                layoutParams = LinearLayout.LayoutParams(-1, dp(1))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             },
         )
@@ -2235,23 +2232,9 @@ internal class NativePagesController(
         pageTitle?.text = book.optString("title")
         val hero =
             NativeBookHero(activity).apply {
-                val outer =
-                    GradientDrawable().apply {
-                        setColor(NativeUi.surface(this@NativePagesController.background))
-                        setStroke(dp(2), NativeUi.border(this@NativePagesController.background))
-                    }
-                val inner =
-                    GradientDrawable().apply {
-                        setColor(NativeUi.surface(this@NativePagesController.background))
-                        setStroke(dp(1), NativeUi.divider(this@NativePagesController.background))
-                    }
-                val inset = dp(3)
-                background =
-                    android.graphics.drawable.LayerDrawable(arrayOf(outer, inner)).apply {
-                        setLayerInset(1, inset, inset, inset, inset)
-                    }
-                setPadding(dp(20), dp(20), dp(20), dp(20))
-                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) }
+                background = NativeUi.bottomRuleBackground(activity, this@NativePagesController.background)
+                setPadding(dp(4), dp(8), dp(4), dp(18))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
             }
         val coverBox =
             FrameLayout(activity).apply {
@@ -2277,25 +2260,13 @@ internal class NativePagesController(
             }
         coverBox.addView(cover, FrameLayout.LayoutParams(-1, -1))
         loadCover(cover, book.optString("coverPath"))
-        coverBox.addView(
-            text(book.optString("format").uppercase(), 12f, true).apply {
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.BLACK)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-            },
-            FrameLayout
-                .LayoutParams(
-                    -2,
-                    -2,
-                    Gravity.TOP or Gravity.START,
-                ).apply { setMargins(dp(6), dp(6), 0, 0) },
-        )
         hero.addView(coverBox, LinearLayout.LayoutParams(dp(140), dp(196)))
         val identity = column()
+        val fmtUpper = book.optString("format").uppercase().ifBlank { "BOOK" }
         identity.addView(
             TextView(activity).apply {
-                text = tr("EX LIBRIS · 馆藏著录卡", "EX LIBRIS · CATALOG RECORD")
-                textSize = 12f
+                text = "EX LIBRIS · $fmtUpper"
+                textSize = 11.5f
                 typeface = NativeUi.monoTypeface(true)
                 fontFeatureSettings = "tnum"
                 setTextColor(NativeUi.secondary(this@NativePagesController.background))
@@ -2304,7 +2275,7 @@ internal class NativePagesController(
             },
         )
         identity.addView(
-            text(book.optString("title"), 20f, true).apply {
+            text(book.optString("title"), 22f, true).apply {
                 setTextIsSelectable(true)
                 setTypeface(Typeface.SERIF, Typeface.BOLD)
                 setPadding(0, 0, 0, dp(4))
@@ -2317,16 +2288,13 @@ internal class NativePagesController(
             ).filterNotNull().filter { it.isNotEmpty() }.joinToString(" · ")
         if (authorAndDate.isNotEmpty()) {
             identity.addView(
-                text(authorAndDate, 13f).apply {
+                text(authorAndDate, 13.5f).apply {
                     setTextColor(NativeUi.secondary(this@NativePagesController.background))
-                    setPadding(0, 0, 0, dp(4))
+                    setPadding(0, 0, 0, dp(6))
                 },
             )
         }
         val statusActions = NativeActionFlow(activity)
-        statusActions.addView(
-            button(label("阅读状态") + ": " + label(statuses[book.optString("effectiveReadingStatus")] ?: "未标记")) { status(book) },
-        )
         val primaryBookActionLabel =
             when {
                 book.optString("fileAvailability") == "permission-denied" -> "重新授权"
@@ -2349,28 +2317,35 @@ internal class NativePagesController(
                 },
         )
         statusActions.addView(
-            NativeUi.iconTextButton(
+            NativeUi.outlinedActionButton(
+                activity,
+                label(statuses[book.optString("effectiveReadingStatus")] ?: "未标记") + " ▾",
+                foreground,
+                background,
+            ) { status(book) },
+        )
+        statusActions.addView(
+            NativeUi.outlinedActionButton(
                 activity,
                 label(if (book.isNull("pinnedAt")) "置顶" else "取消置顶"),
-                "pin",
                 foreground,
                 background,
             ) {
                 patchBook(book, JSONObject().put("pinnedAt", if (book.isNull("pinnedAt")) System.currentTimeMillis() else JSONObject.NULL))
             },
         )
-        if (book.isNull("sourceRef")) {
-            statusActions.addView(NativeUi.iconTextButton(activity, label("移除书目"), "delete", foreground, background) { removeBook(book) })
-        }
         identity.addView(
             statusActions,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(6)
-                bottomMargin = dp(6)
+                bottomMargin = dp(8)
             },
         )
         if (!book.isNull("progress") && book.optDouble("progress").isFinite()) {
             val p = (book.optDouble("progress").coerceIn(0.0, 1.0) * 100).toInt()
+            val readDurSec = book.optDouble("readingSeconds", 0.0)
+            val progressText =
+                if (readDurSec >= 60.0) "$p% · ${duration(readDurSec)}" else "$p%"
             val progressRow =
                 LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -2383,7 +2358,7 @@ internal class NativePagesController(
                 },
             )
             progressRow.addView(
-                text("$p%", 13f, true).apply {
+                text(progressText, 13f, true).apply {
                     setPadding(0, 0, dp(12), 0)
                     setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
                     fontFeatureSettings = "tnum"
@@ -2399,36 +2374,48 @@ internal class NativePagesController(
                 },
                 LinearLayout.LayoutParams(0, dp(1), 0f),
             )
-            identity.addView(progressRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+            identity.addView(progressRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) })
         }
         hero.addView(identity, LinearLayout.LayoutParams(0, -2, 1f))
         body.addView(hero)
         if (book.optString("fileAvailability") in setOf("missing", "permission-denied")) {
-            val recovery = NativeUi.card(activity, background, 16)
+            val recovery =
+                column().apply {
+                    background = NativeUi.bottomRuleBackground(activity, this@NativePagesController.background)
+                    setPadding(dp(4), dp(10), dp(4), dp(12))
+                }
             recovery.addView(text(label(if (book.optString("fileAvailability") == "missing") "文件丢失" else "需要文件权限"), 15f, true))
-            actions(
-                recovery,
-                listOf(
-                    "重新扫描" to { userAction("recheckFolder") },
-                    "设置" to { navigate("/settings?section=folder") },
-                    "重新关联文件" to { userAction("relinkBook", JSONObject().put("bookId", bookId)) },
-                ),
-            )
+            val recFlow = NativeActionFlow(activity)
+            for ((actLabel, actFn) in listOf(
+                "重新扫描" to { userAction("recheckFolder") },
+                "设置" to { navigate("/settings?section=folder") },
+                "重新关联文件" to { userAction("relinkBook", JSONObject().put("bookId", bookId)) },
+            )) {
+                recFlow.addView(NativeUi.outlinedActionButton(activity, label(actLabel), foreground, background, actFn))
+            }
+            recovery.addView(recFlow)
             body.addView(recovery)
         }
-        val tabs = NativeActionFlow(activity)
+        val tabRow =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+        val tabStrip =
+            NativeUi.configureEinkHorizontalScroll(
+                HorizontalScrollView(activity).apply {
+                    isHorizontalScrollBarEnabled = false
+                    background = NativeUi.bottomRuleBackground(activity, this@NativePagesController.background)
+                    addView(tabRow)
+                },
+            )
         val tabButtons = mutableListOf<Button>()
         val panels =
             listOf(
-                NativeUi.exLibrisCard(
-                    activity,
-                    background,
-                    headerLabel = tr("ARCHIVAL RECORD · 馆藏档案", "ARCHIVAL RECORD"),
-                    badgeLabel = book.optString("format").uppercase(),
-                ),
-                NativeUi.card(activity, background),
-                NativeUi.card(activity, background),
-                NativeUi.card(activity, background),
+                column().apply { setPadding(dp(2), dp(10), dp(2), dp(16)) },
+                column().apply { setPadding(dp(2), dp(10), dp(2), dp(16)) },
+                column().apply { setPadding(dp(2), dp(10), dp(2), dp(16)) },
+                column().apply { setPadding(dp(2), dp(10), dp(2), dp(16)) },
             )
         val overview = panels[0]
         val toc = panels[1]
@@ -2451,10 +2438,20 @@ internal class NativePagesController(
                     contentDescription = text
                 }
                 records.removeAllViews()
-                if (items.length() == 0) records.addView(text(label("暂无笔记与高亮标注"), 14f))
+                if (items.length() == 0) {
+                    records.addView(
+                        text(label("暂无笔记与高亮标注"), 14f).apply {
+                            setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                        },
+                    )
+                }
                 for (i in 0 until items.length()) {
                     val note = items.getJSONObject(i)
-                    val row = column().apply { setPadding(0, dp(10), 0, dp(10)) }
+                    val row =
+                        column().apply {
+                            background = NativeUi.bottomRuleBackground(activity, this@NativePagesController.background)
+                            setPadding(dp(2), dp(12), dp(2), dp(12))
+                        }
                     row.addView(
                         text(
                             label(if (note.optString("kind") == "bookmark") "书签" else "高亮") + " · " + dateTime(note.optLong("createdAt")),
@@ -2463,6 +2460,7 @@ internal class NativePagesController(
                             typeface = NativeUi.monoTypeface(false)
                             fontFeatureSettings = "tnum"
                             setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                            setPadding(0, 0, 0, dp(4))
                         },
                     )
                     if (note
@@ -2473,17 +2471,17 @@ internal class NativePagesController(
                         val quoteBox =
                             LinearLayout(activity).apply {
                                 orientation = LinearLayout.HORIZONTAL
-                                setBackgroundColor(NativeUi.mutedSurface(this@NativePagesController.background))
-                                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(4) }
+                                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2); bottomMargin = dp(6) }
                             }
                         quoteBox.addView(
                             View(activity).apply { setBackgroundColor(this@NativePagesController.foreground) },
                             LinearLayout.LayoutParams(dp(3), -1),
                         )
                         quoteBox.addView(
-                            text("“${note.optString("text")}”", 14f).apply {
+                            text("“${note.optString("text")}”", 14.5f).apply {
                                 setTypeface(Typeface.SERIF, Typeface.NORMAL)
-                                setPadding(dp(10), dp(6), dp(8), dp(6))
+                                setLineSpacing(0f, 1.45f)
+                                setPadding(dp(12), dp(2), dp(4), dp(2))
                                 setTextIsSelectable(true)
                             },
                             LinearLayout.LayoutParams(0, -2, 1f),
@@ -2494,37 +2492,69 @@ internal class NativePagesController(
                         note.optString("note").isNotEmpty()
                     ) {
                         row.addView(
-                            text(label("想法") + ": " + note.optString("note"), 13f).apply {
+                            text(label("想法") + "：" + note.optString("note"), 13.5f).apply {
                                 setTextIsSelectable(true)
-                                setPadding(dp(4), dp(2), dp(4), dp(2))
+                                setPadding(0, dp(2), 0, dp(4))
                             },
                         )
                     }
                     val noteCfi = note.optString("cfi")
+                    val rowActions = NativeActionFlow(activity)
                     if (noteCfi.isNotBlank()) {
-                        val rowActions = NativeActionFlow(activity)
                         rowActions.addView(
-                            NativeUi.subtleButton(activity, label("回到原文"), foreground, background) {
+                            button("回到原文") {
                                 openReader(book, noteCfi)
+                            }.apply {
+                                NativeUi.styleEditorialRailItem(
+                                    this,
+                                    false,
+                                    this@NativePagesController.foreground,
+                                    this@NativePagesController.background,
+                                )
+                                textSize = 13f
                             },
                         )
-                        row.addView(rowActions)
                     }
+                    rowActions.addView(
+                        button("复制") {
+                            copyNoteToClipboard(note)
+                        }.apply {
+                            NativeUi.styleEditorialRailItem(
+                                this,
+                                false,
+                                this@NativePagesController.foreground,
+                                this@NativePagesController.background,
+                            )
+                            textSize = 13f
+                        },
+                    )
+                    row.addView(rowActions)
                     records.addView(row)
-                    records.addView(line())
                 }
                 if (total > 20) {
-                    val pager = LinearLayout(activity).apply { setPadding(0, dp(8), 0, dp(4)) }
+                    val pager = LinearLayout(activity).apply { setPadding(0, dp(10), 0, dp(4)) }
                     pager.addView(
-                        button("上页") { recordPage((offset - 20).coerceAtLeast(0)) }.apply {
+                        NativeUi.outlinedActionButton(activity, label("上页"), foreground, background) {
+                            recordPage((offset - 20).coerceAtLeast(0))
+                        }.apply {
                             isEnabled = offset > 0
                             layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
                         },
                     )
-                    pager.addView(button("下页") { recordPage(offset + 20) }.apply { isEnabled = offset + items.length() < total })
+                    pager.addView(
+                        NativeUi.outlinedActionButton(activity, label("下页"), foreground, background) {
+                            recordPage(offset + 20)
+                        }.apply { isEnabled = offset + items.length() < total },
+                    )
                     records.addView(pager)
                 }
-                actions(records, listOf("本书笔记" to { navigate("/notes?bookId=${Uri.encode(bookId)}") }))
+                val notesFooter = NativeActionFlow(activity).apply { setPadding(0, dp(12), 0, 0) }
+                notesFooter.addView(
+                    NativeUi.outlinedActionButton(activity, label("本书笔记"), foreground, background) {
+                        navigate("/notes?bookId=${Uri.encode(bookId)}")
+                    },
+                )
+                records.addView(notesFooter)
             }
         }
 
@@ -2538,7 +2568,7 @@ internal class NativePagesController(
             }
             selected = index
             panels.forEachIndexed { i, view -> view.visibility = if (i == index) View.VISIBLE else View.GONE }
-            tabButtons.forEachIndexed { i, view -> NativeUi.styleTab(view, i == index, foreground, background) }
+            tabButtons.forEachIndexed { i, view -> NativeUi.styleEditorialTab(view, i == index, foreground, background) }
             if (index == 1) bookToc(bookId, toc) { selected == 1 && epoch == generation }
             if (index == 2) recordPage(0)
             if (index == 3 && !recommendationsStarted) {
@@ -2554,14 +2584,13 @@ internal class NativePagesController(
         listOf("概览信息", "目录结构", "笔记与标注", "相关与拓展").forEachIndexed { index, title ->
             val tab = button(title) { select(index) }
             tabButtons.add(tab)
-            tabs.addView(tab)
+            tabRow.addView(tab)
         }
-        body.addView(tabs)
-        body.addView(line())
+        body.addView(tabStrip, LinearLayout.LayoutParams(-1, -2))
         panels.forEach { body.addView(it) }
         val details =
             listOf(
-                "格式" to book.optString("format"),
+                "格式" to book.optString("format").uppercase(),
                 "作者" to book.optString("author"),
                 "出版社" to book.optString("publisher"),
                 "出版日期" to publicationDate(book.optString("publicationDate")),
@@ -2588,27 +2617,22 @@ internal class NativePagesController(
         val fileKeys = setOf("文件状态", "来源", "文件名", "源相对路径")
         details.filter { it.second.isNotEmpty() && it.second != "null" }.forEach { (key, value) ->
             (if (key in fileKeys) fileMetadata else metadata).addView(
-                text(label(key) + ": " + value, 14f).apply { setTextIsSelectable(true) },
+                NativeUi.editorialDetailPair(activity, label(key), value, foreground, background),
             )
         }
         val description = book.optString("description")
-        val introHeader =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(4), 0, dp(4))
-            }
-        introHeader.addView(
-            text(label("简介"), 16f, true).apply {
-                setTypeface(Typeface.SERIF, Typeface.BOLD)
-            },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        val introBtn =
+            NativeUi.outlinedActionButton(activity, label("生成简介"), foreground, background) { openBookIntroduction(book) }
+        overview.addView(
+            NativeUi.editorialSectionHeader(
+                activity,
+                label("简介"),
+                foreground,
+                background,
+                trailing = introBtn,
+                topRule = false,
+            ),
         )
-        introHeader.addView(
-            NativeUi.subtleButton(activity, label("生成简介"), foreground, background) { openBookIntroduction(book) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-        )
-        overview.addView(introHeader)
         if (description.isNotEmpty() && description != "null") {
             overview.addView(
                 NativeManualRenderer(activity, foreground, background, compact = true) { href ->
@@ -2625,11 +2649,39 @@ internal class NativePagesController(
             )
         }
         val classification = book.optJSONObject("classification")
-        overview.addView(
-            text(label("分类与标签"), 16f, true).apply {
-                setTypeface(Typeface.SERIF, Typeface.BOLD)
-                setPadding(0, dp(12), 0, dp(4))
+        val clsRail = NativeActionFlow(activity)
+        clsRail.addView(
+            button("标签") { editTags(book) }.apply {
+                NativeUi.styleEditorialRailItem(
+                    this,
+                    false,
+                    this@NativePagesController.foreground,
+                    this@NativePagesController.background,
+                )
+                textSize = 13f
             },
+        )
+        clsRail.addView(NativeUi.railSeparator(activity, background))
+        clsRail.addView(
+            button("AI 分类") { openClassification(bookId, true) }.apply {
+                NativeUi.styleEditorialRailItem(
+                    this,
+                    false,
+                    this@NativePagesController.foreground,
+                    this@NativePagesController.background,
+                )
+                textSize = 13f
+            },
+        )
+        overview.addView(
+            NativeUi.editorialSectionHeader(
+                activity,
+                label("分类与标签"),
+                foreground,
+                background,
+                trailing = clsRail,
+                topRule = true,
+            ),
         )
         val rawCat = classification?.optJSONObject("category")?.optString("value").orEmpty()
         overview.addView(
@@ -2645,7 +2697,7 @@ internal class NativePagesController(
                 emphasized = rawCat.isNotEmpty(),
             ).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(6)
+                    bottomMargin = dp(8)
                 }
             },
         )
@@ -2689,42 +2741,54 @@ internal class NativePagesController(
                                     }
                                 "$localizedKey: $localizedVal"
                             },
-                        14f,
-                    ),
+                        13.5f,
+                    ).apply {
+                        setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                    },
                 )
             }
         }
-        actions(
-            overview,
-            listOf("标签" to { editTags(book) }, "AI 分类" to { openClassification(bookId, true) }),
-        )
         overview.addView(
-            line().apply {
-                layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(12); bottomMargin = dp(10) }
-            },
+            NativeUi.editorialSectionHeader(
+                activity,
+                label("著录档案"),
+                foreground,
+                background,
+                topRule = true,
+            ),
         )
         overview.addView(metadata)
         val fileActions = NativeActionFlow(activity)
         if (fileMetadata.childCount > 0) {
             lateinit var toggle: Button
             toggle =
-                NativeUi.subtleButton(activity, label("文件信息"), foreground, background) {
+                NativeUi.outlinedActionButton(activity, label("文件信息"), foreground, background) {
                     fileMetadata.visibility = if (fileMetadata.visibility == View.VISIBLE) View.GONE else View.VISIBLE
                     toggle.text = label(if (fileMetadata.visibility == View.VISIBLE) "收起文件信息" else "文件信息")
                     toggle.contentDescription = toggle.text
                 }
             fileActions.addView(toggle)
         }
-        val editBookBtn = NativeUi.subtleButton(activity, label("编辑书目信息"), foreground, background) { editBook(book) }
-        fileActions.addView(editBookBtn)
-        val metadataBtn = NativeUi.subtleButton(activity, label("补全元数据"), foreground, background) { completeBookMetadata(book) }
-        fileActions.addView(metadataBtn)
-        val catchupBtn = NativeUi.subtleButton(activity, label("前情提要"), foreground, background) { showBookCatchup(book) }
-        fileActions.addView(catchupBtn)
+        fileActions.addView(NativeUi.outlinedActionButton(activity, label("编辑书目信息"), foreground, background) { editBook(book) })
+        fileActions.addView(NativeUi.outlinedActionButton(activity, label("补全元数据"), foreground, background) { completeBookMetadata(book) })
+        fileActions.addView(NativeUi.outlinedActionButton(activity, label("前情提要"), foreground, background) { showBookCatchup(book) })
+        if (book.isNull("sourceRef")) {
+            fileActions.addView(
+                button("移除书目") { removeBook(book) }.apply {
+                    NativeUi.styleEditorialRailItem(
+                        this,
+                        false,
+                        this@NativePagesController.foreground,
+                        this@NativePagesController.background,
+                    )
+                    textSize = 13f
+                },
+            )
+        }
         overview.addView(
             fileActions,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
+                topMargin = dp(10)
                 bottomMargin = dp(4)
             },
         )
@@ -4451,32 +4515,39 @@ internal class NativePagesController(
                     }
             }
         }
-        val folderActions = NativeActionFlow(activity)
+        val folderActions = NativeActionFlow(activity).apply { setPadding(0, dp(8), 0, 0) }
         folderActions.addView(
-            NativeUi.iconTextButton(activity, label("选择/重新授权"), "folder", foreground, background) { userAction("selectFolder") },
+            NativeUi.outlinedActionButton(activity, label("选择/重新授权"), foreground, background) { userAction("selectFolder") },
         )
         folderActions.addView(
-            NativeUi.iconTextButton(activity, label("重新扫描"), "refresh", foreground, background) { userAction("recheckFolder") },
+            NativeUi.outlinedActionButton(activity, label("重新扫描"), foreground, background) { userAction("recheckFolder") },
         )
-        folderActions.addView(button("检查任务") { userAction("fileJobStatus") })
+        folderActions.addView(NativeUi.outlinedActionButton(activity, label("检查任务"), foreground, background) { userAction("fileJobStatus") })
         folder.addView(folderActions)
         val data = column()
-        data.addView(text(label("书库位置") + ": " + preferences.optString("libraryRoot").ifEmpty { label("应用私有目录") }, 14f))
-        actions(
-            data,
-            listOf(
-                "导出书库备份" to { userAction("backupExport") },
-                "导入书库备份" to {
-                    confirm(
-                        "导入书库备份",
-                        tr(
-                            "先选择备份；预览只显示文件大小。确认导入后再由恢复服务校验并合并数据。",
-                            "Choose a backup archive first; preview checks file size only before the restore service validates and merges data.",
-                        ),
-                    ) { userAction("backupImport") }
-                },
+        data.addView(
+            NativeUi.editorialDetailPair(
+                activity,
+                label("书库位置"),
+                preferences.optString("libraryRoot").ifEmpty { label("应用私有目录") },
+                foreground,
+                background,
             ),
         )
+        val dataActions = NativeActionFlow(activity).apply { setPadding(0, dp(8), 0, 0) }
+        dataActions.addView(NativeUi.outlinedActionButton(activity, label("导出书库备份"), foreground, background) { userAction("backupExport") })
+        dataActions.addView(
+            NativeUi.outlinedActionButton(activity, label("导入书库备份"), foreground, background) {
+                confirm(
+                    "导入书库备份",
+                    tr(
+                        "先选择备份；预览只显示文件大小。确认导入后再由恢复服务校验并合并数据。",
+                        "Choose a backup archive first; preview checks file size only before the restore service validates and merges data.",
+                    ),
+                ) { userAction("backupImport") }
+            },
+        )
+        data.addView(dataActions)
         val about = column()
         val pkgVersion =
             runCatching {
@@ -4486,9 +4557,13 @@ internal class NativePagesController(
                 "v${info.versionName} ($code)"
             }.getOrDefault("v2.8.5")
         about.addView(
-            text("Pagewise · Android · $pkgVersion", 16f, true).apply {
-                fontFeatureSettings = "tnum"
-            },
+            NativeUi.editorialDetailPair(
+                activity,
+                tr("应用版本", "Version"),
+                "Pagewise · Android · $pkgVersion",
+                foreground,
+                background,
+            ),
         )
         about.addView(
             text(
@@ -4497,9 +4572,14 @@ internal class NativePagesController(
                     "Settings are managed in native Android storage; legacy copies are retained only for pre-migration recovery.",
                 ),
                 13f,
-            ),
+            ).apply {
+                setTextColor(NativeUi.secondary(this@NativePagesController.background))
+            },
         )
-        actions(about, listOf("使用手册" to { navigate("/manual") }))
+        val aboutActions = NativeActionFlow(activity).apply { setPadding(0, dp(6), 0, 8) }
+        aboutActions.addView(NativeUi.outlinedActionButton(activity, label("使用手册"), foreground, background) { navigate("/manual") })
+        about.addView(aboutActions)
+        about.addView(NativeUi.colophonTailpiece(activity, "PAGEWISE · LOCAL-FIRST E-INK READER", background))
 
         val panel =
             NativeSettingsPanel(
@@ -4533,11 +4613,14 @@ internal class NativePagesController(
                     "Offline manual. Availability follows the active entry points in this build.",
                 ),
                 12f,
-            ),
+            ).apply {
+                setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                setPadding(dp(2), dp(4), dp(2), dp(10))
+            },
         )
         val pane = NativeReferencePane(activity)
         val rail = column()
-        val article = NativeUi.card(activity, background, 20)
+        val article = column().apply { setPadding(dp(4), dp(8), dp(4), dp(16)) }
         val names = manualFiles.map { file -> if (file == "README.md") label("目录") else file.removeSuffix(".md").substringAfter('-') }
 
         fun select(index: Int) {
@@ -4547,10 +4630,55 @@ internal class NativePagesController(
             refresh()
         }
         names.forEachIndexed { index, title ->
+            val activeChapter = manualFiles[index] == manual
             rail.addView(
                 button(title) { select(index) }.apply {
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                    NativeUi.styleTab(
+                    textSize = 14.5f
+                    setTypeface(null, if (activeChapter) Typeface.BOLD else Typeface.NORMAL)
+                    setPadding(dp(12), dp(10), dp(10), dp(10))
+                    val inkColor = this@NativePagesController.foreground
+                    val bgColor = this@NativePagesController.background
+                    setTextColor(if (activeChapter) inkColor else NativeUi.secondary(bgColor))
+                    val base: android.graphics.drawable.Drawable =
+                        if (activeChapter) {
+                            val fill = GradientDrawable().apply { setColor(NativeUi.surface(bgColor)) }
+                            val bottomRule = GradientDrawable().apply { setColor(NativeUi.divider(bgColor)) }
+                            val leftBar = GradientDrawable().apply { setColor(inkColor) }
+                            android.graphics.drawable.LayerDrawable(arrayOf(fill, bottomRule, leftBar)).apply {
+                                setLayerHeight(1, dp(1))
+                                setLayerGravity(1, Gravity.BOTTOM)
+                                setLayerWidth(2, dp(3))
+                                setLayerGravity(2, Gravity.START)
+                                setLayerInset(2, 0, dp(8), 0, dp(8))
+                            }
+                        } else {
+                            NativeUi.bottomRuleBackground(activity, bgColor)
+                        }
+                    this.background =
+                        android.graphics.drawable.StateListDrawable().apply {
+                            addState(
+                                intArrayOf(android.R.attr.state_pressed),
+                                GradientDrawable().apply { setColor(NativeUi.mutedSurface(bgColor)) },
+                            )
+                            addState(
+                                intArrayOf(android.R.attr.state_focused),
+                                NativeUi.shape(activity, bgColor).apply { setStroke(dp(2), inkColor) },
+                            )
+                            addState(intArrayOf(), base)
+                        }
+                },
+            )
+        }
+        val tabRow =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+        names.forEachIndexed { index, title ->
+            tabRow.addView(
+                button(title) { select(index) }.apply {
+                    NativeUi.styleEditorialTab(
                         this,
                         manualFiles[index] == manual,
                         this@NativePagesController.foreground,
@@ -4560,48 +4688,14 @@ internal class NativePagesController(
             )
         }
         val selector =
-            android.widget.Spinner(activity).apply {
-                contentDescription = label("选择章节")
-                adapter =
-                    object : android.widget.ArrayAdapter<String>(activity, android.R.layout.simple_spinner_dropdown_item, names) {
-                        override fun getView(
-                            position: Int,
-                            convertView: View?,
-                            parent: ViewGroup,
-                        ): View =
-                            (super.getView(position, convertView, parent) as TextView).apply {
-                                setTextColor(this@NativePagesController.foreground)
-                                minHeight = dp(48)
-                            }
-
-                        override fun getDropDownView(
-                            position: Int,
-                            convertView: View?,
-                            parent: ViewGroup,
-                        ): View =
-                            (super.getDropDownView(position, convertView, parent) as TextView).apply {
-                                setTextColor(this@NativePagesController.foreground)
-                                setBackgroundColor(this@NativePagesController.background)
-                                minHeight = dp(48)
-                                gravity = Gravity.CENTER_VERTICAL
-                                setPadding(dp(12), dp(8), dp(12), dp(8))
-                            }
-                    }
-                setSelection(manualFiles.indexOf(manual).coerceAtLeast(0))
-                onItemSelectedListener =
-                    object : android.widget.AdapterView.OnItemSelectedListener {
-                        override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
-
-                        override fun onItemSelected(
-                            parent: android.widget.AdapterView<*>?,
-                            view: View?,
-                            position: Int,
-                            id: Long,
-                        ) {
-                            select(position)
-                        }
-                    }
-            }
+            NativeUi.configureEinkHorizontalScroll(
+                HorizontalScrollView(activity).apply {
+                    isHorizontalScrollBarEnabled = false
+                    contentDescription = label("选择章节")
+                    background = NativeUi.bottomRuleBackground(activity, this@NativePagesController.background)
+                    addView(tabRow)
+                },
+            )
         pane.addView(rail)
         pane.addView(selector)
         pane.addView(article)

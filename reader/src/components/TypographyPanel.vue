@@ -1018,10 +1018,11 @@ let systemFontsLoading = false
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px;
-  border-radius: var(--radius);
-  background: var(--surface-2);
+  padding: 10px 12px;
+  border-radius: 0;
+  background: var(--card);
   border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--border-strong);
 }
 .tp-preview-bar {
   display: flex;
@@ -1042,23 +1043,23 @@ let systemFontsLoading = false
   background: var(--card);
   color: var(--text-3);
   font-size: 11px;
-  border-radius: 3px;
-  padding: 1px 6px;
+  border-radius: 0;
+  padding: 2px 8px;
   cursor: pointer;
 }
 .tp-lang-toggle.active {
-  background: var(--brand-light);
-  color: var(--brand);
-  border-color: var(--brand);
+  background: var(--text);
+  color: var(--bg);
+  border-color: var(--text);
   font-weight: 600;
 }
 .tp-preview-box {
-  border-radius: 4px;
+  border-radius: 0;
   border: 1px solid var(--border);
   min-height: 84px;
   max-height: 140px;
   overflow: hidden;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: none;
 }
 .tp-preview-text {
   margin: 0;
@@ -1113,7 +1114,39 @@ let systemFontsLoading = false
 .set-row input[type='range'] {
   flex: 1;
   min-width: 0;
-  accent-color: var(--brand);
+  accent-color: var(--text);
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  height: 24px;
+  cursor: pointer;
+}
+.set-row input[type='range']::-webkit-slider-runnable-track {
+  height: 2px;
+  background: var(--border-strong);
+  border-radius: 0;
+}
+.set-row input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -8px;
+  background: var(--text);
+  border: 2px solid var(--card);
+  border-radius: 0;
+}
+.set-row input[type='range']::-moz-range-track {
+  height: 2px;
+  background: var(--border-strong);
+  border-radius: 0;
+}
+.set-row input[type='range']::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  background: var(--text);
+  border: 2px solid var(--card);
+  border-radius: 0;
 }
 .tp-unit-val {
   width: 52px;
@@ -1196,9 +1229,13 @@ let systemFontsLoading = false
   border-left: 1px solid var(--border);
 }
 .seg button.active {
-  background: var(--brand-light);
-  color: var(--brand);
-  font-weight: 500;
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+}
+.seg button:active {
+  background: var(--text);
+  color: var(--bg);
 }
 .step-btn {
   flex-shrink: 0;
@@ -1315,8 +1352,9 @@ let systemFontsLoading = false
 .theme-btn:focus-visible,
 .tp-lang-toggle:focus-visible,
 .btn:focus-visible {
-  outline: none;
-  box-shadow: var(--ring);
+  outline: 2px solid var(--border-strong);
+  outline-offset: 2px;
+  box-shadow: none;
 }
 .seg button:focus-visible {
   position: relative;
@@ -1379,6 +1417,15 @@ let systemFontsLoading = false
     margin-left: -18px;
     border-radius: 2px;
     background: var(--border-strong);
+  }
+  :global(.pagewise-eink) .settings-pop {
+    border-radius: 0;
+    border-top: 2px solid var(--border-strong);
+    box-shadow: none;
+    animation: none;
+  }
+  :global(.pagewise-eink) .settings-pop::before {
+    display: none;
   }
   .set-row {
     font-size: 14px;

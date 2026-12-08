@@ -219,6 +219,136 @@ internal class NativeStatsSettingsUi(
             }
         }
 
+    fun editorialNavItem(
+        title: String,
+        summary: String,
+        selected: Boolean = false,
+        click: () -> Unit,
+    ): LinearLayout =
+        column().apply {
+            minimumHeight = dp(56)
+            setPadding(dp(14), dp(10), dp(12), dp(10))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "$title: $summary"
+            addView(
+                TextView(context).apply {
+                    text = title
+                    textSize = 15f
+                    setPadding(0, 0, 0, dp(2))
+                },
+            )
+            addView(
+                TextView(context).apply {
+                    text = summary
+                    textSize = 12f
+                    typeface = NativeUi.monoTypeface(false)
+                    fontFeatureSettings = "tnum"
+                    setTextColor(secondary)
+                },
+            )
+            updateEditorialNavItem(this, title, summary, selected)
+            setOnClickListener { click() }
+        }
+
+    fun updateEditorialNavItem(
+        item: LinearLayout,
+        title: String,
+        summary: String,
+        selected: Boolean,
+    ) {
+        item.isSelected = selected
+        item.contentDescription = "$title: $summary"
+        (item.getChildAt(0) as? TextView)?.apply {
+            text = title
+            setTextColor(if (selected) primary else body)
+            typeface =
+                if (selected && android.os.Build.VERSION.SDK_INT >= 28) {
+                    Typeface.create(Typeface.DEFAULT, 600, false)
+                } else {
+                    Typeface.create(Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                }
+        }
+        (item.getChildAt(1) as? TextView)?.apply {
+            text = summary
+            setTextColor(secondary)
+        }
+        val baseDrawable: android.graphics.drawable.Drawable =
+            if (selected) {
+                val fill = GradientDrawable().apply { setColor(paper) }
+                val leftBar = GradientDrawable().apply { setColor(primary) }
+                val bottomRule = GradientDrawable().apply { setColor(hairline) }
+                android.graphics.drawable.LayerDrawable(arrayOf(fill, bottomRule, leftBar)).apply {
+                    setLayerHeight(1, dp(1))
+                    setLayerGravity(1, Gravity.BOTTOM)
+                    setLayerWidth(2, dp(3))
+                    setLayerGravity(2, Gravity.START)
+                    setLayerInset(2, 0, dp(6), 0, dp(6))
+                }
+            } else {
+                val fill = GradientDrawable().apply { setColor(paper) }
+                val bottomRule = GradientDrawable().apply { setColor(hairline) }
+                android.graphics.drawable.LayerDrawable(arrayOf(fill, bottomRule)).apply {
+                    setLayerHeight(1, dp(1))
+                    setLayerGravity(1, Gravity.BOTTOM)
+                }
+            }
+        item.background =
+            StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed), shape(sunkenSurface, primary, 1))
+                addState(intArrayOf(android.R.attr.state_focused), shape(paper, primary, 2))
+                addState(intArrayOf(), baseDrawable)
+            }
+    }
+
+    fun editorialFrontLightGauge(
+        percent: Int,
+        enabled: Boolean,
+    ): View {
+        val clamped = percent.coerceIn(0, 100)
+        return object : View(context) {
+            private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+            init {
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                minimumHeight = dp(6)
+            }
+
+            override fun onMeasure(
+                widthMeasureSpec: Int,
+                heightMeasureSpec: Int,
+            ) {
+                val h = dp(8)
+                setMeasuredDimension(resolveSize(dp(120), widthMeasureSpec), resolveSize(h, heightMeasureSpec))
+            }
+
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                super.onDraw(canvas)
+                val w = width.toFloat()
+                val h = height.toFloat()
+                val stroke = dp(1).toFloat().coerceAtLeast(1f)
+                paint.style = android.graphics.Paint.Style.FILL
+                paint.color = sunkenSurface
+                canvas.drawRect(0f, 0f, w, h, paint)
+                if (clamped > 0) {
+                    paint.color = if (enabled) primary else hairline
+                    canvas.drawRect(0f, 0f, w * (clamped / 100f), h, paint)
+                }
+                paint.color = hairline
+                paint.strokeWidth = stroke
+                for (q in intArrayOf(25, 50, 75)) {
+                    val x = w * (q / 100f)
+                    canvas.drawLine(x, 0f, x, h, paint)
+                }
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.color = primary
+                paint.strokeWidth = stroke
+                val half = stroke / 2f
+                canvas.drawRect(half, half, w - half, h - half, paint)
+            }
+        }
+    }
+
     fun factBox(
         title: String,
         value: String,
@@ -332,31 +462,41 @@ internal class NativeStatsSettingsUi(
         summary: String,
         badgeState: String = "",
         quickToggle: (() -> Unit)? = null,
+        showBottomRule: Boolean = true,
         click: () -> Unit,
     ): View =
-        ScopedSettingRow(context, hairline).apply {
-            minimumHeight = dp(60)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            addView(text(label, 16f, true))
+        ScopedSettingRow(context, hairline, showBottomRule).apply {
+            minimumHeight = dp(56)
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            addView(text(label, 15.5f, true))
             val isOn = badgeState == "on"
             val isOff = badgeState == "off"
             val displaySummary =
                 when {
                     isOn -> "● " + summary.ifBlank { "—" }
                     isOff -> "○ " + summary.ifBlank { "—" }
-                    else -> summary.ifBlank { "—" }
+                    else -> summary.ifBlank { "—" } + " ›"
                 }
             val valueView =
                 note(displaySummary).apply {
                     typeface = NativeUi.monoTypeface(isOn)
                     fontFeatureSettings = "tnum"
-                    setPadding(dp(10), dp(6), dp(10), dp(6))
-                    background =
-                        when {
-                            isOn -> shape(primary, primary, 1)
-                            isOff -> shape(paper, secondary, 1)
-                            else -> shape(sunkenSurface, hairline, 1)
-                        }
+                    if (isOn || isOff) {
+                        setPadding(dp(10), dp(5), dp(10), dp(5))
+                        val pillDrawable =
+                            if (isOn) {
+                                shape(primary, primary, 1)
+                            } else {
+                                shape(paper, secondary, 1)
+                            }
+                        background =
+                            android.graphics.drawable.LayerDrawable(arrayOf(pillDrawable)).apply {
+                                setLayerInset(0, 0, dp(4), 0, dp(4))
+                            }
+                    } else {
+                        setPadding(dp(8), dp(6), dp(4), dp(6))
+                        background = null
+                    }
                     if (quickToggle != null) {
                         isClickable = true
                         isFocusable = true
@@ -396,6 +536,7 @@ internal class NativeStatsSettingsUi(
     private class ScopedSettingRow(
         context: Context,
         private val ruleColor: Int,
+        private val showBottomRule: Boolean = true,
     ) : LinearLayout(context) {
         private val rulePaint = android.graphics.Paint().apply { color = ruleColor }
 
@@ -405,8 +546,10 @@ internal class NativeStatsSettingsUi(
 
         override fun onDraw(canvas: android.graphics.Canvas) {
             super.onDraw(canvas)
-            val h = NativeUi.dp(context, 1).toFloat()
-            canvas.drawRect(0f, height - h, width.toFloat(), height.toFloat(), rulePaint)
+            if (showBottomRule) {
+                val h = NativeUi.dp(context, 1).toFloat()
+                canvas.drawRect(0f, height - h, width.toFloat(), height.toFloat(), rulePaint)
+            }
         }
 
         override fun onMeasure(
@@ -448,9 +591,24 @@ internal class NativeSettingsPageLayout(
         private set
     var onWideChanged: ((Boolean) -> Unit)? = null
 
+    private val dividerPaint =
+        android.graphics.Paint().apply {
+            color = android.graphics.Color.parseColor("#BBBBBB")
+        }
+
     init {
+        setWillNotDraw(false)
         addView(navigation)
         addView(content)
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        if (wide && navigation.visibility == View.VISIBLE && content.visibility == View.VISIBLE) {
+            val x = (navigation.measuredWidth + NativeUi.dp(context, 12)).toFloat()
+            val w = NativeUi.dp(context, 1).toFloat().coerceAtLeast(1f)
+            canvas.drawRect(x, 0f, x + w, height.toFloat(), dividerPaint)
+        }
     }
 
     fun scrollActive(direction: Int): Boolean {
@@ -528,7 +686,15 @@ internal class NativeStatsSettingsDialog(
     private val actions =
         captions.associate { (which, caption) ->
             which to
-                ui.button(caption) { if (which == BUTTON_NEGATIVE) dismiss() }.apply {
+                (
+                    if (which == BUTTON_POSITIVE && captions.size > 1) {
+                        NativeUi.primaryButton(activity, caption, ui.primary, ui.paper) { dismiss() }
+                    } else {
+                        NativeUi.outlinedActionButton(activity, caption, ui.primary, ui.paper) {
+                            if (which == BUTTON_NEGATIVE) dismiss()
+                        }
+                    }
+                ).apply {
                     id =
                         when (which) {
                             BUTTON_POSITIVE -> android.R.id.button1
@@ -545,8 +711,18 @@ internal class NativeStatsSettingsDialog(
                     isFillViewport = false
                     addView(
                         ui.column().apply {
-                            setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8))
+                            setPadding(ui.dp(18), ui.dp(12), ui.dp(18), ui.dp(12))
                             addView(ui.heading(title))
+                            addView(
+                                View(activity).apply {
+                                    setBackgroundColor(ui.hairline)
+                                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                                },
+                                LinearLayout.LayoutParams(-1, ui.dp(1)).apply {
+                                    topMargin = ui.dp(4)
+                                    bottomMargin = ui.dp(12)
+                                },
+                            )
                             addView(content)
                         },
                     )
@@ -554,7 +730,14 @@ internal class NativeStatsSettingsDialog(
             )
         val footer =
             NativeActionFlow(activity).apply {
-                setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
+                val fill = GradientDrawable().apply { setColor(ui.paper) }
+                val topRule = GradientDrawable().apply { setColor(ui.hairline) }
+                this.background =
+                    android.graphics.drawable.LayerDrawable(arrayOf(fill, topRule)).apply {
+                        setLayerHeight(1, ui.dp(1))
+                        setLayerGravity(1, Gravity.TOP)
+                    }
+                setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
                 actions.values.forEach { addView(it) }
             }
         setView(BoundedDialogContent(activity, bodyScroll, footer))

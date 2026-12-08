@@ -272,15 +272,13 @@ onBeforeUnmount(() => {
   overflow: hidden;
   background: var(--card);
   color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg);
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: none;
   padding: var(--space-3) var(--space-4) var(--space-4);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  outline: 2px solid var(--text);
-  outline-offset: 2px;
 }
 .dj-card-body {
   min-height: 0;
@@ -316,6 +314,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
 }
 .dj-card-kind {
   display: inline-flex;
@@ -362,9 +362,10 @@ onBeforeUnmount(() => {
 }
 .dj-card-tr {
   margin: 0;
-  padding: var(--space-2) var(--space-3);
-  background: var(--surface-2);
-  border-radius: var(--radius);
+  padding: 4px 0 4px 12px;
+  background: transparent;
+  border-inline-start: 3px solid var(--border-strong);
+  border-radius: 0;
   line-height: 1.7;
   font-size: 16px;
 }
@@ -381,6 +382,8 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: var(--space-2);
   margin-top: var(--space-2);
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }
 .dj-card-actions button {
   min-height: 44px;

@@ -357,3 +357,70 @@ test('Phase H (Reading Statistics Editorial Design 10x): underline tabs, broadsh
   assert.ok(barsBlock.includes('NativeUi.divider('), 'DailyBars must render subtle E-Ink reference gridlines')
   assert.ok(barsBlock.includes('dp(26).toFloat()'), 'DailyBars must clamp bar width for proportional clarity')
 })
+
+test('Phase I (Full-App Editorial Paper & Ink Unification): borderless settings, detail, recommendations, manual & Web reader panels', () => {
+  const statsUiKt = read('src-tauri/android/NativeStatsSettingsUi.kt')
+  for (const token of [
+    'fun editorialNavItem(',
+    'fun updateEditorialNavItem(',
+    'fun editorialFrontLightGauge(',
+  ]) {
+    assert.ok(statsUiKt.includes(token), `NativeStatsSettingsUi.kt missing ${token}`)
+  }
+
+  const settingsKt = read('src-tauri/android/NativeSettingsPanel.kt')
+  for (const token of [
+    'ui.editorialSection(',
+    'ui.editorialNavItem(',
+    'NativeUi.editorialSearchBackground(',
+    'NativeUi.styleEditorialRailItem(',
+    'ui.editorialFrontLightGauge(',
+  ]) {
+    assert.ok(settingsKt.includes(token), `NativeSettingsPanel.kt missing ${token}`)
+  }
+  assert.ok(!settingsKt.includes('ui.card('), 'NativeSettingsPanel.kt must not wrap groups/search in boxed ui.card')
+
+  const ctrlKt = read('src-tauri/android/NativePagesController.kt')
+  const bookStart = ctrlKt.indexOf('private fun renderBook(')
+  const bookEnd = ctrlKt.indexOf('private fun bookToc(', bookStart)
+  assert.ok(bookStart >= 0 && bookEnd > bookStart, 'NativePagesController.kt must define renderBook')
+  const bookBlock = ctrlKt.slice(bookStart, bookEnd)
+  for (const token of [
+    'NativeUi.styleEditorialTab(',
+    'NativeUi.editorialSectionHeader(',
+    'NativeUi.editorialDetailPair(',
+  ]) {
+    assert.ok(bookBlock.includes(token), `renderBook missing ${token}`)
+  }
+  assert.ok(!bookBlock.includes('NativeUi.card('), 'renderBook must not wrap detail tabs in boxed NativeUi.card')
+  assert.ok(!bookBlock.includes('setBackgroundColor(Color.BLACK)'), 'renderBook must not stamp black format stickers over cover art')
+
+  const manualStart = ctrlKt.indexOf('private fun manual()')
+  const manualEnd = ctrlKt.indexOf('private fun manualLink(', manualStart)
+  assert.ok(manualStart >= 0 && manualEnd > manualStart, 'NativePagesController.kt must define manual')
+  const manualBlock = ctrlKt.slice(manualStart, manualEnd)
+  assert.ok(manualBlock.includes('NativeUi.styleEditorialTab('), 'manual must use underline editorial tabs on narrow viewports')
+  assert.ok(!manualBlock.includes('NativeUi.card('), 'manual must not wrap article body in boxed NativeUi.card')
+
+  const recKt = read('src-tauri/android/NativeBookRecommendationsPanel.kt')
+  for (const token of [
+    'NativeUi.editorialSectionHeader(',
+    'NativeUi.bottomRuleBackground(',
+    'NativeUi.outlinedActionButton(',
+  ]) {
+    assert.ok(recKt.includes(token), `NativeBookRecommendationsPanel.kt missing ${token}`)
+  }
+  assert.ok(!recKt.includes('NativeUi.card('), 'NativeBookRecommendationsPanel.kt must not wrap items in boxed NativeUi.card')
+
+  const typoVue = read('src/components/TypographyPanel.vue')
+  assert.ok(typoVue.includes('outline: 2px solid var(--border-strong)'), 'TypographyPanel.vue must use explicit outline focus ring')
+  assert.ok(typoVue.includes('box-shadow: none'), 'TypographyPanel.vue preview must omit drop/inset shadows')
+
+  const cardVue = read('src/components/PagewiseCompanionCard.vue')
+  assert.ok(!cardVue.includes('box-shadow: var(--shadow-lg)'), 'PagewiseCompanionCard.vue must not use shadow-lg')
+  assert.ok(cardVue.includes('border-inline-start: 3px solid var(--border-strong)'), 'PagewiseCompanionCard.vue translation must use editorial ink rule')
+
+  const pdfAiVue = read('src/components/PdfReadingAssistant.vue')
+  assert.ok(pdfAiVue.includes('flex: 1 1 auto'), 'PdfReadingAssistant.vue docked messages must fill available height')
+  assert.ok(pdfAiVue.includes('box-shadow: none'), 'PdfReadingAssistant.vue must omit box-shadow')
+})
