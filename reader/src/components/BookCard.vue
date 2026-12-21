@@ -13,6 +13,8 @@ const props = defineProps<{
   /** 管理模式: 点击变为选择 */
   selectable?: boolean
   selected?: boolean
+  /** 视图模式: 列表模式封面非热区，网格模式启用严格 Tap 防误触 */
+  viewMode?: 'list' | 'grid'
 }>()
 
 const emit = defineEmits<{
@@ -53,12 +55,33 @@ const ariaLabel = computed(() => {
   return parts.join(', ')
 })
 
-// 无封面时由书名生成稳定的柔和底色
-const fallbackHue = computed(() => {
-  let hash = 0
-  for (const ch of props.book.title) hash = (hash * 31 + ch.charCodeAt(0)) | 0
-  return Math.abs(hash) % 360
-})
+let coverTapStart: { x: number; y: number; t: number } | null = null
+let suppressBodyClick = false
+function onCoverPointerDown(e: PointerEvent) {
+  if (props.viewMode !== 'grid') return
+  suppressBodyClick = false
+  coverTapStart = { x: e.clientX, y: e.clientY, t: Date.now() }
+}
+function onCoverPointerUp(e: PointerEvent) {
+  if (props.viewMode !== 'grid' || !coverTapStart) return
+  const dt = Date.now() - coverTapStart.t
+  const dx = e.clientX - coverTapStart.x
+  const dy = e.clientY - coverTapStart.y
+  coverTapStart = null
+  if (dx * dx + dy * dy < 16 && dt >= 60 && dt <= 250) {
+    suppressBodyClick = true
+    e.stopPropagation()
+    activate()
+  }
+}
+
+function onBodyClick() {
+  if (suppressBodyClick) {
+    suppressBodyClick = false
+    return
+  }
+  activate()
+}
 
 function activate() {
   if (props.selectable) emit('toggleSelect')
@@ -77,10 +100,15 @@ function onKeydown(e: KeyboardEvent) {
   <article class="book-card" :class="{ selected: selectable && selected, selectable }">
     <div class="book-body" :title="tooltip" :role="selectable ? 'checkbox' : 'button'"
       :aria-checked="selectable ? selected : undefined" :aria-label="ariaLabel"
-      tabindex="0" @click="activate" @keydown="onKeydown">
-      <div class="cover">
+      tabindex="0" @click="onBodyClick" @keydown="onKeydown">
+      <div
+        class="cover"
+        :class="{ 'is-static': viewMode !== 'grid' }"
+        @pointerdown="onCoverPointerDown"
+        @pointerup="onCoverPointerUp"
+      >
         <img v-if="coverUrl" :src="coverUrl" alt="" loading="lazy" decoding="async" />
-        <div v-else class="cover-fallback" :style="{ '--h': fallbackHue }" aria-hidden="true">{{ book.title }}</div>
+        <div v-else class="cover-fallback" aria-hidden="true">{{ book.title }}</div>
         <span v-if="selectable" class="select-mark" aria-hidden="true">{{ selected ? '✓' : '□' }}</span>
       </div>
       <div class="book-meta">
@@ -113,11 +141,12 @@ function onKeydown(e: KeyboardEvent) {
 .book-body { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1; cursor: pointer; border-radius: 2px; padding: 4px; }
 .book-body:focus-visible, .action:focus-visible { outline: 2px solid var(--eink-solid-black); outline-offset: 2px; }
 .cover { position: relative; width: 58px; height: 82px; flex: 0 0 58px; overflow: hidden; border: 1px solid var(--eink-border-hairline); background: var(--eink-surface-subtle); box-sizing: border-box; padding: 1px; }
+.cover.is-static { pointer-events: none; }
 .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .cover-fallback { font-family: var(--font-serif); font-size: 11px; font-weight: 600; line-height: 1.35; padding: 6px 3px; overflow: hidden; text-align: center; display: flex; align-items: center; justify-content: center; height: 100%; color: var(--eink-text-primary); }
-.select-mark { position: absolute; top: 0; left: 0; background: var(--eink-surface-pure); font-size: 16px; line-height: 20px; width: 22px; height: 22px; text-align: center; border-right: 1px solid var(--eink-solid-black); border-bottom: 1px solid var(--eink-solid-black); font-weight: 700; color: var(--eink-solid-black); }
-.selected { outline: 2px solid var(--eink-solid-black); outline-offset: -2px; }
-.selected .cover { filter: invert(1); }
+.select-mark { position: absolute; top: 0; left: 0; background: var(--eink-surface-pure); font-size: 16px; line-height: 20px; width: 22px; height: 22px; text-align: center; border-right: 1px solid var(--eink-solid-black); border-bottom: 1px solid var(--eink-solid-black); font-weight: 600; color: var(--eink-solid-black); }
+.selected { outline: 2px solid var(--eink-solid-black); outline-offset: -2px; background: var(--eink-surface-subtle); }
+.selected .cover { border: 2px solid var(--eink-solid-black); }
 .book-meta { min-width: 0; flex: 1; }
 .book-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px 16px; }
 .book-state { flex-shrink: 0; font-family: var(--font-mono); font-feature-settings: "tnum" 1; font-size: 12px; color: var(--eink-text-secondary); font-weight: 500; }

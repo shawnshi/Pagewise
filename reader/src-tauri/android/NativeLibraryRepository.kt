@@ -36,7 +36,12 @@ internal class NativeLibraryRepository(
             if (!file.isFile) fail("library_database_missing")
             opened = CanonicalDatabase.open(file)
             database = opened
-            rows("PRAGMA busy_timeout=5000")
+            runCatching {
+                database.execSQL("CREATE INDEX IF NOT EXISTS idx_books_kind ON books(kind)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS idx_books_reading_status ON books(reading_status)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS idx_books_source_ref ON books(source_ref)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS idx_annotations_book_created ON annotations(book_id, created_at DESC)")
+            }
             for ((table, fields) in SCHEMA) {
                 val info = rows("PRAGMA table_info($table)")
                 if (!info.map { it["name"] }.containsAll(fields)) fail("library_schema_mismatch")
@@ -95,6 +100,15 @@ internal class NativeLibraryRepository(
         }
     }
 
+    @Volatile
+    private var readyVerified = false
+    private fun requireReadyCached() {
+        if (!readyVerified) {
+            requireReady()
+            readyVerified = true
+        }
+    }
+
     @Synchronized
     fun command(
         action: String,
@@ -103,7 +117,7 @@ internal class NativeLibraryRepository(
         try {
             if (closed) fail("repository_closed")
             if (payload.toString().toByteArray(Charsets.UTF_8).size > 2 * 1024 * 1024) fail("resource_limit")
-            requireReady()
+            requireReadyCached()
             return when (action) {
                 "books" -> {
                     books(payload)
@@ -491,36 +505,38 @@ internal class NativeLibraryRepository(
         val sort = if (payload.has("sort")) text(payload, "sort", 32).lowercase(Locale.ROOT) else "newest"
         if (sort !in setOf("newest", "oldest")) fail("unsupported_filter")
         val query = if (payload.has("query")) text(payload, "query", 4096).trim().lowercase(Locale.ROOT) else ""
-        val args = if (payload.has("bookId")) listOf(text(payload, "bookId", 4096)) else emptyList()
+        val whereParts = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (payload.has("bookId")) {
+            whereParts.add("a.book_id=?")
+            args.add(text(payload, "bookId", 4096))
+        }
+        when (filter) {
+            "thoughts" -> whereParts.add("a.note IS NOT NULL AND length(trim(a.note)) > 0")
+            "highlights" -> whereParts.add("coalesce(a.kind,'highlight')='highlight'")
+            "bookmarks" -> whereParts.add("a.kind='bookmark'")
+        }
+        if (color.isNotEmpty() && color != "all") {
+            whereParts.add("coalesce(a.kind,'highlight')<>'bookmark'")
+            if (color == "red") {
+                whereParts.add("lower(coalesce(a.color,'yellow')) IN ('red','pink')")
+            } else {
+                whereParts.add("lower(coalesce(a.color,'yellow'))=?")
+                args.add(color)
+            }
+        }
+        val whereSql = if (whereParts.isEmpty()) "" else " WHERE " + whereParts.joinToString(" AND ")
         val orderClause = if (sort == "oldest") " ORDER BY a.created_at ASC,a.id" else " ORDER BY a.created_at DESC,a.id"
         return page(
             payload,
-            ANNOTATION_SELECT + (if (args.isEmpty()) "" else " WHERE a.book_id=?") + orderClause,
+            ANNOTATION_SELECT + whereSql + orderClause,
             args,
             ::annotationDto,
             null,
             { row ->
-                val matchesQuery =
-                    query.isEmpty() ||
-                        listOf("text", "note", "book_title", "book_author").any {
-                            (row[it] ?: "").lowercase(Locale.ROOT).contains(query)
-                        }
-                val kind = row["kind"] ?: "highlight"
-                val rowColor = (row["color"] ?: "yellow").lowercase(Locale.ROOT)
-                val matchesColor =
-                    when {
-                        color.isEmpty() || color == "all" -> true
-                        kind == "bookmark" -> false
-                        color == "red" -> rowColor == "red" || rowColor == "pink"
-                        else -> rowColor == color
-                    }
-                matchesQuery &&
-                    matchesColor &&
-                    when (filter) {
-                        "thoughts" -> !(row["note"].isNullOrBlank())
-                        "highlights" -> kind == "highlight"
-                        "bookmarks" -> kind == "bookmark"
-                        else -> true
+                query.isEmpty() ||
+                    listOf("text", "note", "book_title", "book_author").any {
+                        (row[it] ?: "").lowercase(Locale.ROOT).contains(query)
                     }
             },
         ) { true }

@@ -58,17 +58,7 @@ class NativePagesPlugin(
                     val result =
                         when (action) {
                             "ready" -> {
-                                val current =
-                                    host
-                                        ?: NativeManagementHost(
-                                            mainActivity,
-                                            mainActivity::managementWebView,
-                                            mainActivity::repaintManagementSurface,
-                                        ).also {
-                                            mainActivity.attachManagementSurface(it)
-                                            host =
-                                                it
-                                        }
+                                val current = host ?: mainActivity.ensureManagementHost().also { host = it }
                                 current.ready(payload.getJSONArray("handlers"))
                             }
 

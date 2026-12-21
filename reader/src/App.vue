@@ -155,7 +155,7 @@ function navLabel(item: { labelKey: string; fallback?: string }): string {
 <template>
   <div class="shell" :class="{ immersive, 'eink-shell': settings.readingMode.eink.enabled }">
     <main class="main">
-      <router-view :key="route.fullPath" />
+      <router-view :key="route.path" />
     </main>
     <nav v-if="!immersive" class="sidebar" :aria-label="t('nav.mainAria')">
       <div class="nav">

@@ -96,16 +96,30 @@ class OnyxSdkBridge(
         )
     }
 
+    @Volatile
+    private var cachedIsBoox: Boolean? = null
+    private val checkpointExecutor =
+        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "pagewise-onyx-checkpoint").apply { isDaemon = true }
+        }
+
     fun isBooxHardware(): Boolean {
+        cachedIsBoox?.let { return it }
         val brands =
             listOf(Build.MANUFACTURER, Build.BRAND)
                 .mapNotNull { it?.lowercase(Locale.ROOT) }
-        if (brands.any { it.contains("onyx") || it.contains("boox") }) return true
-        val sysMfg = readSystemProperty("ro.product.manufacturer").lowercase(Locale.ROOT)
-        val sysBrand = readSystemProperty("ro.product.brand").lowercase(Locale.ROOT)
-        if (sysMfg.contains("onyx") || sysMfg.contains("boox") || sysBrand.contains("onyx") || sysBrand.contains("boox")) return true
-        if (readSystemProperty("ro.onyx.model").isNotEmpty()) return true
-        return readSystemProperty("ro.vendor.build.onyxid").isNotEmpty()
+        val detected =
+            if (brands.any { it.contains("onyx") || it.contains("boox") }) {
+                true
+            } else {
+                val sysMfg = readSystemProperty("ro.product.manufacturer").lowercase(Locale.ROOT)
+                val sysBrand = readSystemProperty("ro.product.brand").lowercase(Locale.ROOT)
+                sysMfg.contains("onyx") || sysMfg.contains("boox") || sysBrand.contains("onyx") || sysBrand.contains("boox") ||
+                    readSystemProperty("ro.onyx.model").isNotEmpty() ||
+                    readSystemProperty("ro.vendor.build.onyxid").isNotEmpty()
+            }
+        cachedIsBoox = detected
+        return detected
     }
 
     fun buildHardwareProfileJson(
@@ -656,6 +670,10 @@ class OnyxSdkBridge(
         touchHelperInstance = null
         closeActivePdfRenderer()
         runCatching { ioExecutor.shutdownNow() }
+        runCatching {
+            checkpointExecutor.shutdown()
+            checkpointExecutor.awaitTermination(800, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
     }
 
     private fun syncRawDrawingState(webView: WebView?) {
@@ -903,11 +921,17 @@ class OnyxSdkBridge(
         readingDeltaSeconds: Int,
     ): Boolean = windowState.checkpointState.stage(bookId, cfi, progress, readingDeltaSeconds)
 
+    private val checkpointFileLock = Any()
+    private val checkpointGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
     fun consumeReadingCheckpointJson(): String {
         val cp = windowState.checkpointState.consume()
-        val file = checkpointFile()
-        if (file.exists()) {
-            runCatching { file.delete() }
+        checkpointGeneration.incrementAndGet()
+        synchronized(checkpointFileLock) {
+            val file = checkpointFile()
+            if (file.exists()) {
+                runCatching { file.delete() }
+            }
         }
         if (cp == null) return "{}"
         return JSONObject()
@@ -923,33 +947,41 @@ class OnyxSdkBridge(
 
     private fun flushCheckpointToDisk() {
         val dirty = windowState.checkpointState.peekDirtyForFlush() ?: return
-        val written =
-            runCatching {
-                val payload =
-                    JSONObject()
-                        .put("bookId", dirty.bookId)
-                        .put("cfi", dirty.cfi)
-                        .put("progress", dirty.progress)
-                        .put("readingDeltaSeconds", dirty.readingDeltaSeconds)
-                        .put("updatedAtMs", dirty.updatedAtMs)
-                        .toString()
-                val target = checkpointFile()
-                val temp = File(context.filesDir, "onyx-reading-checkpoint.tmp")
-                FileOutputStream(temp).use { out ->
-                    out.write(payload.toByteArray(Charsets.UTF_8))
-                    out.fd.sync()
-                }
-                if (!temp.renameTo(target)) {
-                    FileOutputStream(target).use { out ->
-                        out.write(payload.toByteArray(Charsets.UTF_8))
-                        out.fd.sync()
+        val gen = checkpointGeneration.get()
+        runCatching {
+            checkpointExecutor.execute {
+                synchronized(checkpointFileLock) {
+                    if (checkpointGeneration.get() != gen) return@execute
+                    val written =
+                        runCatching {
+                            val payload =
+                                JSONObject()
+                                    .put("bookId", dirty.bookId)
+                                    .put("cfi", dirty.cfi)
+                                    .put("progress", dirty.progress)
+                                    .put("readingDeltaSeconds", dirty.readingDeltaSeconds)
+                                    .put("updatedAtMs", dirty.updatedAtMs)
+                                    .toString()
+                            val target = checkpointFile()
+                            val temp = File(context.filesDir, "onyx-reading-checkpoint.tmp")
+                            FileOutputStream(temp).use { out ->
+                                out.write(payload.toByteArray(Charsets.UTF_8))
+                                out.fd.sync()
+                            }
+                            if (!temp.renameTo(target)) {
+                                FileOutputStream(target).use { out ->
+                                    out.write(payload.toByteArray(Charsets.UTF_8))
+                                    out.fd.sync()
+                                }
+                                temp.delete()
+                            }
+                            true
+                        }.getOrDefault(false)
+                    if (written) {
+                        windowState.checkpointState.markFlushed(dirty)
                     }
-                    temp.delete()
                 }
-                true
-            }.getOrDefault(false)
-        if (written) {
-            windowState.checkpointState.markFlushed(dirty)
+            }
         }
     }
 

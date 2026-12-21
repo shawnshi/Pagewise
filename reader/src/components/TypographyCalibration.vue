@@ -49,6 +49,7 @@ async function saveCalibration() {
     const width = rulerFrame.value?.contentDocument?.getElementById('ruler')?.getBoundingClientRect().width ?? 0
     const value = measureTypographyCalibration(width, Number(measuredMm.value), dpr.value, textScale.value ?? NaN)
     await settings.setTypographyCalibration(value)
+    syncMmPerCssPx()
     message.value = t('reader.calibrationSaved')
   } catch (error) {
     failed.value = true
@@ -59,7 +60,7 @@ async function clearCalibration() {
   if (saving.value) return
   saving.value = true
   message.value = ''; failed.value = false
-  try { await settings.setTypographyCalibration(null); message.value = t('reader.calibrationCleared') }
+  try { await settings.setTypographyCalibration(null); syncMmPerCssPx(); message.value = t('reader.calibrationCleared') }
   catch (error) { failed.value = true; message.value = error instanceof Error ? error.message : t('reader.calibrationInvalid') }
   finally { saving.value = false }
 }

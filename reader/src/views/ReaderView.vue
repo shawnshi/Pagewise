@@ -4,6 +4,7 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { blocksReaderTurn, createReaderContext, createReaderSession, isReaderInteractive, readerBackTarget } from '../services/readerSession'
 import { getStorage, type AnnotationRec, type BookMeta } from '../storage'
 import { useSettings, resolveEffectiveTypography, prepareTypographyCommit, isEinkHardwareEnvironment } from '../stores/settings'
+import { computeRemainingWidthMm, mmPerCssPx } from '../stores/layout'
 import { useLibrary } from '../stores/library'
 import { isSupportedBookFormat, isTextLike } from '../services/format'
 import { convertToEpub, TEXT_EPUB_LAYOUT } from '../services/textToEpub'
@@ -123,25 +124,41 @@ function stepEpubLight(kind: 'cold' | 'warm', delta: number) {
   const cur = kind === 'cold' ? frontLightState.value.cold : frontLightState.value.warm
   frontLightState.value = kind === 'cold' ? onyxFrontLight.setCold(cur + delta) : onyxFrontLight.setWarm(cur + delta)
 }
-function stepQuickFontSize(delta: number) {
-  const current = settings.reader.fontSize
-  const next = Math.max(13, Math.min(34, current + delta))
-  if (next === current) return
-  settings.reader.fontSize = next
+function applyQuickTypographyPatch(patch: Partial<{ fontSize: number; lineHeight: number; maxColumnCount: 1 | 2 }>) {
+  const bookOverrides = settings.typographyBooks?.[bookId]
+  const lang = bookTypographyContext.value.language || ''
+  const langOverrides = lang ? settings.typographyLanguages?.[lang] : undefined
+  const hasBookOverrides = !!(bookOverrides && Object.keys(bookOverrides).length > 0)
+  const hasLangOverrideForPatch = !!(langOverrides && Object.keys(patch).some(k => Object.prototype.hasOwnProperty.call(langOverrides, k)))
+  const baseFontDiffers = 'fontSize' in patch && effectiveTypography.value.fontSize !== settings.reader.fontSize
+  const baseLineDiffers = 'lineHeight' in patch && Math.abs(effectiveTypography.value.lineHeight - Number(settings.reader.lineHeight)) > 0.01
+  if (hasBookOverrides || hasLangOverrideForPatch || baseFontDiffers || baseLineDiffers) {
+    settings.typographyBooks = {
+      ...settings.typographyBooks,
+      [bookId]: { ...(bookOverrides ?? {}), ...patch },
+    }
+  } else {
+    Object.assign(settings.reader, patch)
+  }
   applyPrefs()
+}
+function stepQuickFontSize(delta: number) {
+  const current = Math.round(effectiveTypography.value.fontSize || settings.reader.fontSize)
+  const next = Math.max(12, Math.min(48, current + delta))
+  if (next === current) return
+  applyQuickTypographyPatch({ fontSize: next })
 }
 const QUICK_LINE_HEIGHTS = [1.45, 1.7, 1.95] as const
-const quickLineHeightLabel = computed(() => `行距 ${Number(settings.reader.lineHeight).toFixed(2).replace(/\.?0+$/, '')}`)
+const quickLineHeightLabel = computed(() => `行距 ${Number(effectiveTypography.value.lineHeight || settings.reader.lineHeight).toFixed(2).replace(/\.?0+$/, '')}`)
 function cycleQuickLineHeight() {
-  const cur = Number(settings.reader.lineHeight) || 1.7
+  const cur = Number(effectiveTypography.value.lineHeight || settings.reader.lineHeight) || 1.7
   const idx = QUICK_LINE_HEIGHTS.findIndex(v => Math.abs(v - cur) < 0.08)
   const next = QUICK_LINE_HEIGHTS[(idx + 1) % QUICK_LINE_HEIGHTS.length]
-  settings.reader.lineHeight = next
-  applyPrefs()
+  applyQuickTypographyPatch({ lineHeight: next })
 }
 function toggleQuickColumns() {
-  settings.reader.maxColumnCount = settings.reader.maxColumnCount === 2 ? 1 : 2
-  applyPrefs()
+  const cur = effectiveReader.value.maxColumnCount === 2 ? 2 : 1
+  applyQuickTypographyPatch({ maxColumnCount: cur === 2 ? 1 : 2 })
 }
 async function changeActiveAnnotationColor(color: string) {
   const active = activeAnnotation.value
@@ -708,6 +725,9 @@ const isContinuous = () => !!view?.renderer?.continuous
 
 // Typography integration: resolve effective per-book settings here and in layoutGeometry/readerLayout;
 // transactional TypographyPanel apply must capture/restore currentCfi via navigateReader, not scene presets.
+let lastAppliedReaderCss = ''
+const docWritingModeCache = new WeakMap<Document, string>()
+const lastMarginalKeyByEl = new WeakMap<HTMLElement, string>()
 function applyPrefs(strict = false) {
   if (!view) {
     if (strict === true) throw new Error('Reader unavailable')
@@ -715,30 +735,48 @@ function applyPrefs(strict = false) {
   }
   const prefs = effectiveReader.value
   try {
-    // 墨水屏: 去掉翻页动画 (残影)
-    if (modes.einkActive.value || modes.einkDevice) view.renderer.removeAttribute('animated')
-    else view.renderer.setAttribute('animated', '')
-    const layout = readerLayout.value
-    // 跨章连续滚动 (docs/continuous-scroll.md §11): 滚动模式、非固定版式、非竖排时开启; 先于 flow 设置,
-    // 切到滚动时渲染器直接进多槽模式。旧版 paginator 不认这个属性, 照常单章滚动
-    view.renderer.toggleAttribute('continuous', layout.flow === 'scrolled' && prefs.continuousScroll && !view.isFixedLayout && !bookVertical)
-    view.renderer.setAttribute('flow', layout.flow)
-    const geo = layoutGeometry()
-    appliedGeometry = JSON.stringify(geo)
-    view.renderer.setAttribute('gap', geo.gap)
-    view.renderer.setAttribute('max-inline-size', geo.maxInline)
-    // 大字 / 歌词运行时、竖屏单页滚动或宽屏分屏伴读宽度不足双栏时强制单栏, 不改用户自己的分栏设置
-    const dockedNarrow = panel.value !== 'none' && (container.value?.clientWidth ?? 9999) < 680
-    view.renderer.setAttribute('max-column-count', String((modes.forceSingleColumn.value || dockedNarrow) ? 1 : layout.maxColumnCount))
-    view.renderer.setAttribute('margin', geo.margin)
-    view.renderer.setAttribute('max-block-size', '4096px')
-    for (const { doc } of view.renderer.getContents?.() ?? []) {
-      prepareTypographyDocument(doc, bookTypographyContext.value, effectiveTypography.value.profile)
-      applyTypographyDocumentMode(doc, prefs.displayMode)
+    const renderer = view.renderer
+    const runAttrs = () => {
+      // 墨水屏: 去掉翻页动画 (残影)
+      if (modes.einkActive.value || modes.einkDevice) view.renderer.removeAttribute('animated')
+      else view.renderer.setAttribute('animated', '')
+      const layout = readerLayout.value
+      // 跨章连续滚动 (docs/continuous-scroll.md §11): 滚动模式、非固定版式、非竖排时开启; 先于 flow 设置,
+      // 切到滚动时渲染器直接进多槽模式。旧版 paginator 不认这个属性, 照常单章滚动
+      renderer.toggleAttribute('continuous', layout.flow === 'scrolled' && prefs.continuousScroll && !view.isFixedLayout && !bookVertical)
+      renderer.setAttribute('flow', layout.flow)
+      const geo = layoutGeometry()
+      appliedGeometry = JSON.stringify(geo)
+      renderer.setAttribute('gap', geo.gap)
+      renderer.setAttribute('max-inline-size', geo.maxInline)
+      // Tier-3 复合分屏防挤压 (Spec v2.1 §2.2 / GAP-05): 同时计入侧边面板与宽屏伴读大纲分屏，
+      // 剩余物理宽度 < 132mm 时强制降级为单栏，关闭或横屏自动恢复。
+      const splitOpen = panel.value !== 'none' || (!!lateCompanion.value?.outlineOpen.value && wideReaderViewport.value)
+      const hostWidth = container.value?.clientWidth ?? typographyViewport.value.width
+      const remainingMm = splitOpen ? computeRemainingWidthMm(hostWidth, 0, mmPerCssPx.value) : Infinity
+      const dockedNarrow = splitOpen && remainingMm < 132.0
+      renderer.setAttribute('max-column-count', String((modes.forceSingleColumn.value || dockedNarrow) ? 1 : layout.maxColumnCount))
+      renderer.setAttribute('margin', geo.margin)
+      renderer.setAttribute('max-block-size', '4096px')
     }
-    if (strict === true && !view.isFixedLayout && typeof view.renderer.setStyles !== 'function') throw new Error('Reader styles unavailable')
-    view.renderer.setStyles?.(getReaderCSS({ ...prefs, fontFamily: runtimeFontFamily() }, appDark.value, modes.readerStyle.value, { ...effectiveTypography.value, fontFamily: runtimeFontFamily() }, { ...bookTypographyContext.value, profile: effectiveTypography.value.profile, automaticFont: prefs.fontFamily === 'auto', fontKey: prefs.fontFamily, userAlignment: effectiveTypography.value.overriddenFields.includes('justify'), userLineHeight: effectiveTypography.value.overriddenFields.includes('lineHeight'), textScale: typographyTextScale.value }))
-    for (const content of view.renderer.getContents?.() ?? []) injectCurrentFont(content.doc)
+    if (typeof renderer.batchAttributes === 'function') renderer.batchAttributes(runAttrs)
+    else runAttrs()
+    const typoSig = `${effectiveTypography.value.profile}:${prefs.displayMode}`
+    for (const { doc } of renderer.getContents?.() ?? []) {
+      const root = doc?.documentElement
+      if (strict || !root || root.dataset.pwTypoSig !== typoSig) {
+        prepareTypographyDocument(doc, bookTypographyContext.value, effectiveTypography.value.profile)
+        applyTypographyDocumentMode(doc, prefs.displayMode)
+        if (root) root.dataset.pwTypoSig = typoSig
+      }
+    }
+    if (strict === true && !view.isFixedLayout && typeof renderer.setStyles !== 'function') throw new Error('Reader styles unavailable')
+    const css = getReaderCSS({ ...prefs, fontFamily: runtimeFontFamily() }, appDark.value, modes.readerStyle.value, { ...effectiveTypography.value, fontFamily: runtimeFontFamily() }, { ...bookTypographyContext.value, profile: effectiveTypography.value.profile, automaticFont: prefs.fontFamily === 'auto', fontKey: prefs.fontFamily, userAlignment: effectiveTypography.value.overriddenFields.includes('justify'), userLineHeight: effectiveTypography.value.overriddenFields.includes('lineHeight'), textScale: typographyTextScale.value })
+    if (strict || css !== lastAppliedReaderCss) {
+      renderer.setStyles?.(css)
+      lastAppliedReaderCss = css
+    }
+    for (const content of renderer.getContents?.() ?? []) injectCurrentFont(content.doc)
     drawStoredAnnotations()
   } catch (error) {
     if (strict === true) throw error
@@ -804,7 +842,7 @@ async function typographyLayoutReady(currentView: typeof view, strictFonts = tru
         const next = JSON.stringify((currentView.renderer.getContents?.() ?? []).map((c: { doc: Document }) =>
           [c.doc.documentElement.scrollWidth, c.doc.documentElement.scrollHeight, c.doc.body?.getBoundingClientRect().width, c.doc.body?.getBoundingClientRect().height, c.doc.fonts?.status]))
         if (next !== signature) { signature = next; unchangedAt = performance.now(); frames = 0 }
-        if (++frames >= 3 && performance.now() - unchangedAt >= 160) resolve()
+        if (++frames >= 2 && performance.now() - unchangedAt >= 50) resolve()
         else requestAnimationFrame(check)
       }
       requestAnimationFrame(check)
@@ -831,10 +869,13 @@ async function applyTypography(payload: TypographyApplyPayload): Promise<{ succe
     prepareTypographyCommit(settings, { ...payload, textLayoutProtected: !!bookTypographyContext.value.protectedLayout })
     pendingTypography.value = payload
     await nextTick()
-    applyPrefs(true)
+    await applyPrefs(true)
+    const docsBeforeNav = new Set((currentView.renderer.getContents?.() ?? []).map((c: { doc: Document }) => c.doc))
     await typographyLayoutReady(currentView)
     await navigateReader(anchor)
-    await typographyLayoutReady(currentView)
+    const docsAfterNav = currentView.renderer.getContents?.() ?? []
+    const chapterSwitched = docsAfterNav.length !== docsBeforeNav.size || docsAfterNav.some((c: { doc: Document }) => !docsBeforeNav.has(c.doc))
+    if (chapterSwitched) await typographyLayoutReady(currentView)
     if (view !== currentView || !readerContext.current(token)) throw new Error('Reader context changed')
     await settings.commitTypography({ ...payload, textLayoutProtected: !!bookTypographyContext.value.protectedLayout })
     typographyFontWarning.value = false
@@ -950,21 +991,23 @@ function updateMarginals() {
   const titleText = meta.value?.title || ''
   const chapterText = chapterLabel.value || ''
   r.heads.forEach((el: HTMLElement, i: number) => {
+    const text = !policy.head
+      ? ''
+      : r.heads.length >= 2
+        ? (i === 0 ? titleText : (chapterText || titleText))
+        : (i === 0
+          ? (chapterText && titleText && chapterText !== titleText ? `${titleText} · ${chapterText}` : (chapterText || titleText))
+          : '')
+    const key = `${marginalSize}|${policy.head ? 1 : 0}|${text}`
+    if (lastMarginalKeyByEl.get(el) === key) return
+    lastMarginalKeyByEl.set(el, key)
     el.style.fontSize = marginalSize
     el.style.fontVariantNumeric = 'tabular-nums'
     el.style.letterSpacing = '0.02em'
     el.style.opacity = '0.62'
     el.style.paddingBottom = '3px'
     el.style.borderBottom = policy.head ? '1px solid color-mix(in srgb, currentColor 14%, transparent)' : 'none'
-    if (!policy.head) {
-      el.textContent = ''
-    } else if (r.heads.length >= 2) {
-      el.textContent = i === 0 ? titleText : (chapterText || titleText)
-    } else {
-      el.textContent = i === 0
-        ? (chapterText && titleText && chapterText !== titleText ? `${titleText} · ${chapterText}` : (chapterText || titleText))
-        : ''
-    }
+    el.textContent = text
   })
   // 左下: 本章剩余; 右下: 页码 / 百分比 + 静默时钟。双栏时分居左右两栏, 单栏时同一行两端对齐
   const feet: HTMLElement[] = r.feet
@@ -974,6 +1017,11 @@ function updateMarginals() {
   const rawRight = policy.footRight && !suppressFoot ? progressText.value : ''
   const right = rawRight && readerClock.value ? `${rawRight} · ${readerClock.value}` : rawRight
   feet.forEach((el, idx) => {
+    const wantLeft = idx === 0 && left
+    const wantRight = idx === feet.length - 1 && right
+    const key = `${marginalSize}|${wantLeft ? left : ''}|${wantRight ? right : ''}`
+    if (lastMarginalKeyByEl.get(el) === key) return
+    lastMarginalKeyByEl.set(el, key)
     if (el.parentElement) el.parentElement.style.alignItems = 'flex-end'
     el.style.display = 'flex'
     el.style.fontSize = marginalSize
@@ -982,8 +1030,6 @@ function updateMarginals() {
     el.style.paddingTop = '4px'
     el.style.paddingBottom = '6px'
     el.style.gap = '1em'
-    const wantLeft = idx === 0 && left
-    const wantRight = idx === feet.length - 1 && right
     el.style.borderTop = (wantLeft || wantRight) ? '1px solid color-mix(in srgb, currentColor 14%, transparent)' : 'none'
     if (!wantLeft && !wantRight) {
       if (el.childNodes.length) el.replaceChildren()
@@ -1113,6 +1159,11 @@ async function buildTocAnchors() {
  * TXT 等一个分节装多章, 不能按分节取章名, 需要在分节文档里按字数定位标题。
  * 打开书后空闲时算一次; 算不出 (格式不支持单独解析分节) 时退回按分节取章名。
  */
+const yieldToMain = (): Promise<void> => {
+  const sched = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler
+  if (sched?.yield) return sched.yield()
+  return new Promise(resolve => setTimeout(resolve, 0))
+}
 async function buildTocFractions(v: any) {
   const sizeTotal = secSizes.reduce((a, b) => a + b, 0)
   if (!sizeTotal || !tocAnchors.length) return
@@ -1122,6 +1173,7 @@ async function buildTocFractions(v: any) {
   let loadedIndex = -1
   let loaded: { doc: Document; length: number } | null = null
   const out: typeof tocFractions = []
+  let lastYield = performance.now()
   for (const a of tocAnchors) {
     if (v !== view) return
     if (!secSizes[a.index]) continue
@@ -1131,6 +1183,11 @@ async function buildTocFractions(v: any) {
       loaded = null
       if (a.anchor) {
         try {
+          if (performance.now() - lastYield >= 8) {
+            await yieldToMain()
+            lastYield = performance.now()
+            if (v !== view) return
+          }
           const doc: Document = await v.book.sections[a.index].createDocument()
           loaded = { doc, length: doc.body?.textContent?.length ?? 0 }
         } catch { /* 分节不可解析: 本章所有目录项按分节开头算 */ }
@@ -1233,8 +1290,16 @@ function computeChapterLeft(index: number, pos: PagePosition, range: Range | und
   const localLast = pos.last - before
   const r = view.renderer
   const doc: Document | undefined = r.getContents?.()?.find((c: any) => c.index === index)?.doc
+  let writingMode = ''
+  if (doc) {
+    writingMode = docWritingModeCache.get(doc) ?? ''
+    if (!writingMode && doc.body) {
+      writingMode = doc.defaultView?.getComputedStyle(doc.body).writingMode || 'horizontal-tb'
+      docWritingModeCache.set(doc, writingMode)
+    }
+  }
   // 横排从左到右才能由坐标直接换算页; 竖排 / 从右到左只按分节估算
-  const plain = scrolled || (r.getAttribute?.('dir') !== 'rtl' && !doc?.defaultView?.getComputedStyle(doc.body).writingMode?.startsWith('vertical'))
+  const plain = scrolled || (r.getAttribute?.('dir') !== 'rtl' && !writingMode.startsWith('vertical'))
   if (doc && range && plain && size > 0) {
     const start = range.cloneRange()
     start.collapse(true)
@@ -4108,6 +4173,7 @@ onMounted(async () => {
     bookTypographyContext.value = await resolveBookTypographyContext(foliateBook, { languageHint: meta.value.language, generatedText: isTextLike(meta.value.format), cacheKey: ctxCacheKey, current: () => readerContext.current(context) })
     if (!readerContext.current(context)) { typographyBookOwner.release(); return }
     const openedView = view
+    lastAppliedReaderCss = ''
     await openedView.open(foliateBook)
     if (readerContext.current(context) && openedView === view && openedView.renderer) {
       recommendationRenderer = openedView.renderer as EventTarget
@@ -4258,7 +4324,11 @@ onBeforeUnmount(() => {
   modes.dispose()
   dj.dispose()
   try { view?.close?.() }
-  finally { typographyBookOwner.dispose(); view?.remove(); view = null }
+  finally {
+    nativeSpeechBlob = null
+    lastAppliedReaderCss = ''
+    typographyBookOwner.dispose(); view?.remove(); view = null
+  }
 })
 
 let traversingBack = false
@@ -4297,7 +4367,7 @@ onBeforeRouteLeave(async () => {
 </script>
 
 <template>
-  <div class="reader" :class="[{ 'bars-on': barsVisible, 'portrait-scroll': portraitView && effectiveFlow === 'scrolled', 'eink-reduced-motion': modes.einkActive.value || modes.einkDevice }, modes.shellClass.value]" :data-reader-theme="themeColors.bg === '#000000' ? 'dark' : 'light'" :style="{ background: themeColors.bg, color: themeColors.fg }">
+  <div class="reader" :class="[{ 'bars-on': barsVisible, 'portrait-scroll': portraitView && effectiveFlow === 'scrolled', 'eink-reduced-motion': modes.einkActive.value || modes.einkDevice }, modes.shellClass.value]" :data-reader-theme="['#000000', '#181818', '#17181a'].includes(themeColors.bg.toLowerCase()) ? 'dark' : 'light'" :style="{ background: themeColors.bg, color: themeColors.fg }">
     <!-- 工具栏隐藏时: 桌面端鼠标/笔轻点上下边缘呼出；触屏与墨水屏让位给拇指翻页热区 -->
     <div v-if="!barsVisible && !modes.einkActive.value && !modes.einkDevice && !isTouchDevice" class="bar-peek top" aria-hidden="true" @mouseenter="showBars()" @click="showBars()" @pointerdown.stop="showBars()" />
     <div v-if="!barsVisible && !modes.einkActive.value && !modes.einkDevice && !isTouchDevice" class="bar-peek bottom" aria-hidden="true" @mouseenter="showBars()" @click="showBars()" @pointerdown.stop="showBars()" />
@@ -4430,17 +4500,17 @@ onBeforeRouteLeave(async () => {
       </div>
       <div v-if="modes.einkActive.value || modes.einkDevice" class="eink-quick-strip" role="toolbar" aria-label="墨水屏快捷控制">
         <button type="button" class="eink-quick-btn" :aria-label="t('reader.fontSize') + ' -'" @click="stepQuickFontSize(-1)">A−</button>
-        <span class="eink-font-readout" :title="t('reader.fontSize')">{{ settings.reader.fontSize }}</span>
+        <span class="eink-font-readout" :title="t('reader.fontSize')">{{ Math.round(effectiveTypography.fontSize) }}</span>
         <button type="button" class="eink-quick-btn" :aria-label="t('reader.fontSize') + ' +'" @click="stepQuickFontSize(1)">A+</button>
         <span class="eink-quick-sep" aria-hidden="true" />
         <button type="button" class="eink-quick-btn" @click="cycleQuickLineHeight">{{ quickLineHeightLabel }}</button>
         <button
           type="button"
           class="eink-quick-btn"
-          :class="{ active: settings.reader.maxColumnCount === 2 }"
-          :aria-pressed="settings.reader.maxColumnCount === 2"
+          :class="{ active: effectiveReader.maxColumnCount === 2 }"
+          :aria-pressed="effectiveReader.maxColumnCount === 2"
           @click="toggleQuickColumns"
-        >{{ settings.reader.maxColumnCount === 2 ? '双栏' : '单栏' }}</button>
+        >{{ effectiveReader.maxColumnCount === 2 ? '双栏' : '单栏' }}</button>
         <span class="eink-quick-sep" aria-hidden="true" />
         <button
           type="button"
@@ -4914,7 +4984,7 @@ onBeforeRouteLeave(async () => {
         <button class="btn btn-sm" @click="copySelectedText">{{ t('reader.copySelection') }}</button>
         <button v-if="dj.selectionKey.value" class="btn btn-sm" @click="dj.openKeyCard(); clearSelection()">{{ t('companion.why') }}</button>
         <button v-if="!fixedLayout" class="btn btn-sm" @click="listenFromSelection"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 3a7 7 0 0 0-7 7v1.1A3.5 3.5 0 0 0 3 14.5v2A3.5 3.5 0 0 0 6.5 20H8a1 1 0 0 0 1-1v-7a1 1 0 0 0-1-1h-.9A5 5 0 0 1 12 5a5 5 0 0 1 4.9 6H16a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h1.5a3.5 3.5 0 0 0 3.5-3.5v-2a3.5 3.5 0 0 0-2-3.16V10a7 7 0 0 0-7-7z"/></svg>{{ t('tts.listenFromSelection') }}</button>
-        <button v-if="!modes.einkActive.value" class="btn btn-sm" @click="selectSectionText">{{ t('reader.selectSection') }}</button>
+        <button class="btn btn-sm" @click="selectSectionText">{{ t('reader.selectSection') }}</button>
       </div>
     </div>
 
@@ -5377,7 +5447,7 @@ onBeforeRouteLeave(async () => {
   align-items: center;
   overflow-x: auto;
   scrollbar-width: none;
-  gap: 2px;
+  gap: var(--eink-hit-gap-min, 8px);
   padding: 2px 8px;
   border-top: 1px solid var(--border);
   background: var(--card);
@@ -5388,7 +5458,8 @@ onBeforeRouteLeave(async () => {
 }
 .eink-quick-btn {
   flex: 0 0 auto;
-  min-height: 40px;
+  min-width: var(--eink-hit-target-min, 48px);
+  min-height: var(--eink-hit-target-min, 48px);
   padding: 4px 10px;
   border: none;
   background: transparent;
@@ -5401,7 +5472,7 @@ onBeforeRouteLeave(async () => {
 .eink-quick-btn.active {
   background: var(--text);
   color: var(--bg);
-  font-weight: 700;
+  font-weight: 600;
 }
 .eink-font-readout {
   flex: 0 0 auto;
@@ -6995,11 +7066,11 @@ onBeforeRouteLeave(async () => {
 }
 .corner-bookmark-btn {
   position: absolute;
-  top: max(6px, env(safe-area-inset-top));
+  top: max(6px, var(--lr-safe-top, env(safe-area-inset-top)));
   right: max(12px, var(--lr-safe-right));
   z-index: 12;
-  min-width: 48px;
-  min-height: 48px;
+  min-width: var(--eink-hit-target-min, 48px);
+  min-height: var(--eink-hit-target-min, 48px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -7007,11 +7078,18 @@ onBeforeRouteLeave(async () => {
   border-radius: var(--radius);
   background: transparent;
   color: var(--text-3);
-  opacity: 0.16;
+  opacity: 0;
+  pointer-events: none;
   cursor: pointer;
+}
+.reader.bars-on .corner-bookmark-btn {
+  opacity: 1;
+  pointer-events: auto;
+  color: var(--text);
 }
 .corner-bookmark-btn.is-bookmarked {
   opacity: 1;
+  pointer-events: auto;
   color: var(--bg);
   background: var(--text);
   border-color: var(--text);
@@ -7019,12 +7097,12 @@ onBeforeRouteLeave(async () => {
 .history-nav-group {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--eink-hit-gap-min, 8px);
   flex-shrink: 0;
 }
 .history-nav-btn {
-  min-width: 44px;
-  min-height: 44px;
+  min-width: var(--eink-hit-target-min, 48px);
+  min-height: var(--eink-hit-target-min, 48px);
   font-size: 16px;
 }
 .reader-footer-eta {

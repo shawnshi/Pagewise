@@ -39,6 +39,13 @@ import {
   type TypographySettings,
 } from '../services/readerTypography'
 import { listSystemFonts, importFontFile, resolveFontFamily, injectFontIntoDoc, measureTextScale } from '../services/fonts'
+import {
+  CJK_FONT_PACKS,
+  installCjkFontPackFromFile,
+  listInstalledCjkPacks,
+  removeCjkFontPack,
+  type CjkFontPackId,
+} from '../services/cjkFontPacks'
 import type { BookTypographyContext } from '../services/readerTypographyContext'
 import { bundledFontWeight, type TypographyProfile } from '../services/readerTypographyProfiles'
 import { isTauri } from '../storage/types'
@@ -307,6 +314,73 @@ async function importFont() {
   }
 }
 
+const installedCjkPacks = ref<Set<CjkFontPackId>>(new Set())
+const busyCjkPack = ref<CjkFontPackId | ''>('')
+const cjkPackInput = ref<HTMLInputElement>()
+const pendingCjkPackId = ref<CjkFontPackId | ''>('')
+
+async function refreshInstalledCjkPacks() {
+  installedCjkPacks.value = new Set(await listInstalledCjkPacks())
+}
+
+async function onImportCjkPack(packId: CjkFontPackId) {
+  if (busyCjkPack.value) return
+  if (desktop) {
+    busyCjkPack.value = packId
+    try {
+      const spec = await installCjkFontPackFromFile(packId)
+      if (spec) {
+        await refreshInstalledCjkPacks()
+        toast(`已安装离线字体包：${spec.label}`, 'success')
+      }
+    } catch (e: any) {
+      toast(`字体包校验失败：${e?.message ?? e}`, 'error', 5000)
+    } finally {
+      busyCjkPack.value = ''
+    }
+    return
+  }
+  pendingCjkPackId.value = packId
+  cjkPackInput.value?.click()
+}
+
+async function onCjkPackFilePicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const packId = pendingCjkPackId.value
+  input.value = ''
+  pendingCjkPackId.value = ''
+  if (!file || !packId) return
+  busyCjkPack.value = packId
+  try {
+    const spec = await installCjkFontPackFromFile(packId, file)
+    if (spec) {
+      await refreshInstalledCjkPacks()
+      toast(`已安装离线字体包：${spec.label}`, 'success')
+    }
+  } catch (e: any) {
+    toast(`字体包校验失败：${e?.message ?? e}`, 'error', 5000)
+  } finally {
+    busyCjkPack.value = ''
+  }
+}
+
+async function onRemoveCjkPack(packId: CjkFontPackId) {
+  if (busyCjkPack.value) return
+  busyCjkPack.value = packId
+  try {
+    await removeCjkFontPack(packId)
+    await refreshInstalledCjkPacks()
+    toast('已移除离线字体包', 'success')
+  } finally {
+    busyCjkPack.value = ''
+  }
+}
+
+function formatPackSize(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 function onLetterSpacing(e: Event) {
   const n = Number((e.target as HTMLInputElement).value)
   if (Number.isFinite(n)) {
@@ -468,6 +542,7 @@ async function onApply() {
 onMounted(async () => {
   props.modes.syncFrontLightState?.()
   void loadSystemFonts()
+  void refreshInstalledCjkPacks()
   if (!props.focus) return
   await nextTick()
   root.value?.querySelector<HTMLElement>(`[data-section="${props.focus}"]`)?.scrollIntoView({ block: 'start' })
@@ -690,6 +765,33 @@ let systemFontsLoading = false
     </section>
 
     </fieldset>
+    <!-- 可选离线中文字体包（独立于固定版式禁区） -->
+    <section class="tp-group tp-cjk-packs" :aria-label="settings.language === 'en' ? 'Optional offline CJK font packs' : '可选离线中文字体包'">
+      <h3 class="tp-title">{{ settings.language === 'en' ? 'Offline CJK font packs' : '离线中文字体包' }}</h3>
+      <p class="set-note">{{ settings.language === 'en' ? 'CJK variable fonts are excluded from the base package and fall back to system fonts by default. Import offline WOFF2 packs here with SHA-256 verification.' : '中文字体包已从基础安装包剥离，默认回退系统字体；可按需离线导入并自动校验 SHA-256。' }}</p>
+      <input ref="cjkPackInput" type="file" accept=".woff2" hidden @change="onCjkPackFilePicked" />
+      <div v-for="pack in CJK_FONT_PACKS" :key="pack.id" class="tp-cjk-pack-row">
+        <div class="tp-cjk-pack-meta">
+          <strong>{{ settings.language === 'en' ? pack.labelEn : pack.label }}</strong>
+          <span class="font-hint">{{ formatPackSize(pack.bytes) }} · {{ installedCjkPacks.has(pack.id) ? (settings.language === 'en' ? 'Installed' : '已安装') : (settings.language === 'en' ? 'System fallback' : '系统回退') }}</span>
+        </div>
+        <div class="tp-cjk-pack-actions">
+          <button
+            v-if="installedCjkPacks.has(pack.id)"
+            type="button"
+            class="btn btn-sm"
+            :disabled="busyCjkPack !== ''"
+            @click="onRemoveCjkPack(pack.id)"
+          >{{ settings.language === 'en' ? 'Remove' : '移除' }}</button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="busyCjkPack !== ''"
+            @click="onImportCjkPack(pack.id)"
+          >{{ busyCjkPack === pack.id ? (settings.language === 'en' ? 'Verifying…' : '校验中…') : installedCjkPacks.has(pack.id) ? (settings.language === 'en' ? 'Re-import' : '重导') : (settings.language === 'en' ? 'Import' : '导入') }}</button>
+        </div>
+      </div>
+    </section>
     <!-- 配色 -->
     <section class="tp-group" data-section="color" :aria-label="t('reader.groupColor')">
       <h3 class="tp-title">{{ t('reader.groupColor') }}</h3>
@@ -1175,6 +1277,38 @@ let systemFontsLoading = false
   font-size: 12px;
   color: var(--text-3);
 }
+.tp-cjk-packs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.tp-cjk-pack-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+}
+.tp-cjk-pack-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.tp-cjk-pack-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.tp-cjk-pack-actions .btn {
+  min-width: 48px;
+  min-height: 48px;
+  box-shadow: none;
+  transition: none;
+}
 .theme-btns {
   flex: 1;
   display: flex;
@@ -1239,13 +1373,13 @@ let systemFontsLoading = false
 }
 .step-btn {
   flex-shrink: 0;
-  width: 32px;
-  height: 30px;
+  min-width: var(--eink-hit-target-min, 44px);
+  min-height: var(--eink-hit-target-min, 44px);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--card);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }

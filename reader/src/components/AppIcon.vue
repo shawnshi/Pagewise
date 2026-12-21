@@ -88,8 +88,10 @@ const menuMarkup = computed(() => {
 const menuStyle = computed(() => menuIcon.value ? {
   width: iconSize.value,
   height: iconSize.value,
-  strokeWidth: props.emphasis ? 2.25 : 2,
+  strokeWidth: props.emphasis ? 2 : 1.5,
 } : undefined)
+const STROKE_ONLY_ICONS = new Set(['facingPages'])
+const isStrokeIcon = computed(() => !!menuIcon.value || STROKE_ONLY_ICONS.has(props.name))
 const pathData = computed(() => Object.hasOwn(ICONS, props.name) ? ICONS[props.name] : ICONS.info)
 </script>
 
@@ -102,8 +104,8 @@ const pathData = computed(() => Object.hasOwn(ICONS, props.name) ? ICONS[props.n
     :height="iconSize"
     viewBox="0 0 24 24"
     fill="none"
-    :stroke="menuIcon ? 'currentColor' : undefined"
-    :stroke-width="emphasis ? 2.25 : 2"
+    :stroke="isStrokeIcon ? 'currentColor' : undefined"
+    :stroke-width="emphasis ? 2 : 1.5"
     stroke-linecap="round"
     stroke-linejoin="round"
     :style="menuStyle"
@@ -111,6 +113,7 @@ const pathData = computed(() => Object.hasOwn(ICONS, props.name) ? ICONS[props.n
     focusable="false"
   >
     <g v-if="menuIcon" v-html="menuMarkup" />
+    <path v-else-if="isStrokeIcon" fill="none" stroke="currentColor" :d="pathData" />
     <path v-else fill="currentColor" :d="pathData" />
   </svg>
 </template>

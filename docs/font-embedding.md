@@ -19,14 +19,18 @@
 
 ## 版本、格式与来源
 
-资源在 `reader/public/fonts/`；原始地址、文件 SHA-256、许可证 SHA-256、字体内部版本、字重／光学尺寸轴和缺字样例均见 `manifest.json`。
+自 D2 起采用**双层字体架构**，避免将约 45 MB 中文字体打入基础安装包：
 
-- Source Han Serif SC VF 2.003；Source Han Sans SC VF 2.005。
-- Literata 3.103，正体与斜体两个可变文件。
-- LXGW WenKai Screen 1.522，静态 Regular。
-- Source Serif 4 4.005，正体与斜体两个可变文件。
+1. **基础内置层（`reader/public/fonts/`，4 个拉丁 WOFF2，合计 1,765,244 字节 / 1.68 MiB）**
+   - Literata 3.103，正体与斜体两个可变文件。
+   - Source Serif 4 4.005，正体与斜体两个可变文件。
+2. **可选离线中文包（`reader/font-packs/cjk/`，3 个 CJK WOFF2，合计 45,364,568 字节 / 43.26 MiB）**
+   - Source Han Serif SC VF 2.003；Source Han Sans SC VF 2.005。
+   - LXGW WenKai Screen 1.522，静态 Regular。
 
-7 个 WOFF2 合计 47,129,812 字节（约 44.95 MiB），不使用在线字体服务。思源字体直接保留上游完整 WOFF2，其余仅转换容器，不裁剪字形，不更改内部字体名称。5 份上游 OFL 许可证随资源分发。`.gitattributes` 禁止 Git 转换字体与许可证行尾，以保持收据与分发字节一致；上游许可证原有尾空格原样保留，清单与 CSS 使用 LF。
+原始地址、分层标签（`tier`）、文件 SHA-256、许可证 SHA-256、字体内部版本、字重／光学尺寸轴和缺字样例均见 `reader/public/fonts/manifest.json`。未导入离线中文包时，`fonts.css` 以零 404 的 `local(...)` 系统字体回退；通过 `reader/src/services/cjkFontPacks.ts` 导入时强制执行 SHA-256 与文件头校验（桌面／Android 存入 `$APPDATA/font-packs/`，Web 存入 IndexedDB `pagewise-cjk-font-packs`），并以 `FontFace` 注入主文档及 EPUB iframe。
+
+7 个 WOFF2 合计 47,129,812 字节（约 44.95 MiB），不使用在线字体服务。思源字体直接保留上游完整 WOFF2，其余仅转换容器，不裁剪字形，不更改内部字体名称。5 份上游 OFL 许可证随 `reader/public/fonts/` 分发。`.gitattributes` 禁止 Git 转换字体与许可证行尾，以保持收据与分发字节一致；上游许可证原有尾空格原样保留，清单与 CSS 使用 LF。
 
 官方原件：
 
@@ -55,7 +59,7 @@ node --experimental-strip-types --test scripts/test-pdf-open-lifecycle.mjs
 npm run test:typography-auto
 ```
 
-字体专项检查生产资源与 SHA-256、8 种字体设置、4 个界面宽度、3 种地区字形、真实平台字体命中、Italic／Bold Italic、400／500 墨色变化及拉丁 400 保持、原书恢复、受保护运行、HTTP 404、错误返回 HTML 和坏字体数据。手机主工具栏标签至少 13px、章节按钮标签至少 12px，行高留足字形空间；检查裁切、对比度和 48px 触控区域。
+字体专项（`test-bundled-fonts.mjs`）检查双层清单与 7 个字体及 5 份 OFL 许可证 SHA-256、4 个基础拉丁字体精确进入 `dist/fonts/`（且总大小 `< 2.5 MiB`）、3 个可选中文包仅存于 `reader/font-packs/cjk/` 而未打入基础包、`verifyCjkFontPackBytes()` 对合法与篡改／错尺寸数据的校验、生产应用冷启动零 404 与零外联请求、EPUB iframe 中 `PW Literata` / `PW Source Serif 4` 与真实斜体命中、受保护运行（code/ruby/ipa/special）与出版原貌恢复、HTTP 404 与错误返回 HTML 报错。
 
 字体打包工具 `reader/scripts/prepare-bundled-fonts.py` 只读取任务缓存，不自动联网。工具依赖 `fonttools==4.63.0`、`brotli==1.2.0`；输入及许可证哈希漂移会拒绝打包，已匹配资源只校验不重复转封装。应用正常构建不依赖 Python 或这些开发工具。
 

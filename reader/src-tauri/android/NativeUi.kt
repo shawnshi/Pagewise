@@ -135,7 +135,6 @@ internal object NativeUi {
     ): StateListDrawable {
         val ink = if (Color.red(background) > 128) Color.BLACK else Color.WHITE
         return StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), shape(context, background).apply { setStroke(dp(context, 2), ink) })
             addState(
                 intArrayOf(android.R.attr.state_pressed),
                 GradientDrawable().apply {
@@ -144,6 +143,7 @@ internal object NativeUi {
                     cornerRadius = 0f
                 },
             )
+            addState(intArrayOf(android.R.attr.state_focused), shape(context, background).apply { setStroke(dp(context, 2), ink) })
             addState(intArrayOf(), shape(context, background, outlined).apply { if (selected) setColor(activeSubtle(background)) })
         }
     }
@@ -296,8 +296,8 @@ internal object NativeUi {
         button(context, label, ink, background, click).apply {
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            minHeight = dp(context, 44)
-            minimumHeight = dp(context, 44)
+            minHeight = dp(context, 48)
+            minimumHeight = dp(context, 48)
             minWidth = dp(context, 64)
             minimumWidth = dp(context, 64)
             setPadding(dp(context, 14), dp(context, 6), dp(context, 14), dp(context, 6))
@@ -385,6 +385,10 @@ internal object NativeUi {
             }
         return StateListDrawable().apply {
             addState(
+                intArrayOf(android.R.attr.state_pressed),
+                shape(context, background, false).apply { setColor(mutedSurface(background)) },
+            )
+            addState(
                 intArrayOf(android.R.attr.state_focused),
                 shape(context, background).apply {
                     setStroke(
@@ -402,10 +406,6 @@ internal object NativeUi {
                     )
                 },
             )
-            addState(
-                intArrayOf(android.R.attr.state_pressed),
-                shape(context, background, false).apply { setColor(mutedSurface(background)) },
-            )
             addState(intArrayOf(), normal)
         }
     }
@@ -420,6 +420,8 @@ internal object NativeUi {
     ): ImageButton =
         ImageButton(context).apply {
             contentDescription = label
+            stateListAnimator = null
+            elevation = 0f
             scaleType = ImageView.ScaleType.FIT_XY
             setImageDrawable(NativeUiIcon(context, kind, ink, pressedInk = surface(background)))
             this.background = actionable(context, background, outlined = false)
@@ -784,10 +786,10 @@ internal object NativeUi {
         val context = view.context
         view.isSelected = selected
         view.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
-        view.minWidth = dp(context, 44)
-        view.minimumWidth = dp(context, 44)
-        view.minHeight = dp(context, 44)
-        view.minimumHeight = dp(context, 44)
+        view.minWidth = dp(context, 48)
+        view.minimumWidth = dp(context, 48)
+        view.minHeight = dp(context, 48)
+        view.minimumHeight = dp(context, 48)
         view.setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 10))
         view.setTextColor(
             android.content.res.ColorStateList(
@@ -835,10 +837,10 @@ internal object NativeUi {
         val context = view.context
         view.isSelected = active
         view.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
-        view.minWidth = 0
-        view.minimumWidth = 0
-        view.minHeight = dp(context, 42)
-        view.minimumHeight = dp(context, 42)
+        view.minWidth = dp(context, 48)
+        view.minimumWidth = dp(context, 48)
+        view.minHeight = dp(context, 48)
+        view.minimumHeight = dp(context, 48)
         view.setPadding(dp(context, 10), dp(context, 6), dp(context, 10), dp(context, 6))
         if (active) {
             view.setTextColor(
@@ -996,8 +998,8 @@ internal object NativeUi {
                 }
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawablePadding = dp(context, 6)
-            minHeight = dp(context, 44)
-            minimumHeight = dp(context, 44)
+            minHeight = dp(context, 48)
+            minimumHeight = dp(context, 48)
             minWidth = dp(context, 48)
             minimumWidth = dp(context, 48)
             setPadding(dp(context, 4), dp(context, 6), dp(context, 10), dp(context, 6))
@@ -1708,27 +1710,33 @@ private class NativeUiIcon(
         }
         return false
     }
+    private companion object {
+        val segmentCache = java.util.concurrent.ConcurrentHashMap<String, List<Segment>>()
+        const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+    }
+
     private val segments: List<Segment> =
-        buildList {
-            val namespace = "http://schemas.android.com/apk/res/android"
-            val parser =
-                android.util.Xml
-                    .newPullParser()
-                    .apply { setInput(java.io.StringReader(nativeIconVectorXml(kind, emphasis))) }
-            while (parser.eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
-                if (parser.eventType == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "path") {
-                    add(
-                        Segment(
-                            requireNotNull(
-                                androidx.core.graphics.PathParser.createPathFromPathData(
-                                    requireNotNull(parser.getAttributeValue(namespace, "pathData")),
+        segmentCache.getOrPut("$kind:$emphasis") {
+            buildList {
+                val parser =
+                    android.util.Xml
+                        .newPullParser()
+                        .apply { setInput(java.io.StringReader(nativeIconVectorXml(kind, emphasis))) }
+                while (parser.eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    if (parser.eventType == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "path") {
+                        add(
+                            Segment(
+                                requireNotNull(
+                                    androidx.core.graphics.PathParser.createPathFromPathData(
+                                        requireNotNull(parser.getAttributeValue(ANDROID_NS, "pathData")),
+                                    ),
                                 ),
+                                parser.getAttributeValue(ANDROID_NS, "strokeWidth").toFloat(),
                             ),
-                            parser.getAttributeValue(namespace, "strokeWidth").toFloat(),
-                        ),
-                    )
+                        )
+                    }
+                    parser.next()
                 }
-                parser.next()
             }
         }
 
@@ -1794,7 +1802,14 @@ internal class NativeBookGridLayout(
             val rowH = row.maxOf { children[it].measuredHeight }
             row.forEachIndexed { col, idx ->
                 val left = col * (cellWidth + gap)
-                placed.add(NativeFlowRect(left, y, (left + cellWidth).coerceAtMost(available), y + rowH))
+                val rect = NativeFlowRect(left, y, (left + cellWidth).coerceAtMost(available), y + rowH)
+                placed.add(rect)
+                if (children[idx].measuredHeight != rowH) {
+                    children[idx].measure(
+                        MeasureSpec.makeMeasureSpec(rect.right - rect.left, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(rowH, MeasureSpec.EXACTLY),
+                    )
+                }
             }
             y += rowH + gap
         }
@@ -1815,10 +1830,6 @@ internal class NativeBookGridLayout(
         children.forEachIndexed { index, child ->
             val rect = rects.getOrNull(index) ?: return@forEachIndexed
             val x = if (layoutDirection == LAYOUT_DIRECTION_RTL) width - rect.right else rect.left
-            child.measure(
-                MeasureSpec.makeMeasureSpec(rect.right - rect.left, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(rect.bottom - rect.top, MeasureSpec.EXACTLY),
-            )
             child.layout(paddingLeft + x, paddingTop + rect.top, paddingLeft + x + rect.right - rect.left, paddingTop + rect.bottom)
         }
     }

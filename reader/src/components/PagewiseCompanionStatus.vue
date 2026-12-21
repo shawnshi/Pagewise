@@ -106,15 +106,15 @@ const offerBasic = computed(() => canFix.value || status.value === 'offline')
 
 <style scoped>
 .dj-status-dot {
-  --dj-footer-offset: 0px;
+  --dj-header-offset: 0px;
   position: fixed;
   right: max(12px, var(--lr-safe-right, 0px));
-  bottom: calc(var(--dj-footer-offset) + var(--lr-safe-bottom, 0px) + 12px);
+  top: calc(var(--dj-header-offset) + var(--lr-safe-top, 0px) + 10px);
   display: inline-flex;
   z-index: 40;
 }
 .reader.bars-on .dj-status-dot {
-  --dj-footer-offset: var(--footer-h, 64px);
+  --dj-header-offset: var(--bar-h, 56px);
 }
 .dj-dot-btn {
   display: inline-flex;
@@ -143,10 +143,10 @@ const offerBasic = computed(() => canFix.value || status.value === 'offline')
 .dj-pop {
   position: absolute;
   right: 0;
-  bottom: calc(100% + 6px);
+  top: calc(100% + 6px);
   box-sizing: border-box;
   width: min(300px, calc(100vw - max(12px, var(--lr-safe-left, 0px)) - max(12px, var(--lr-safe-right, 0px))));
-  max-height: calc(var(--dj-viewport-height) - var(--dj-footer-offset) - var(--lr-safe-bottom, 0px) - var(--lr-safe-top, 0px) - 84px);
+  max-height: calc(var(--dj-viewport-height) - var(--dj-header-offset, 0px) - var(--lr-safe-bottom, 0px) - var(--lr-safe-top, 0px) - 84px);
   overflow-y: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;

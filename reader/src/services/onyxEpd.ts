@@ -9,7 +9,7 @@
  * - 抽屉 / 弹窗关闭：在 DOM 移除下一帧触发 `REGAL` / `GC` 消除边框阴影残影
  */
 
-export type OnyxEpdMode = 'regal' | 'gc' | 'gu' | 'du' | 'a2'
+export type OnyxEpdMode = 'regal' | 'gc' | 'gu' | 'du' | 'a2' | 'x'
 
 export interface OnyxEpdStatus {
   mode: OnyxEpdMode
@@ -102,7 +102,7 @@ class OnyxEpdService {
     return { ...this.state }
   }
 
-  enterFastMode(scene = 'scroll', mode: 'du' | 'a2' = 'du', host?: EpdBridgeHost): OnyxEpdStatus {
+  enterFastMode(scene = 'scroll', mode: 'du' | 'a2' | 'x' = 'du', host?: EpdBridgeHost): OnyxEpdStatus {
     if (this.fastExitTimer !== null) {
       clearTimeout(this.fastExitTimer)
       this.fastExitTimer = null
@@ -157,6 +157,18 @@ class OnyxEpdService {
       }
     }
     return { ...this.state }
+  }
+
+  private lastPressPulseAt = 0
+  pulsePressA2(host?: EpdBridgeHost): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    if (now - this.lastPressPulseAt < 50) return
+    this.lastPressPulseAt = now
+    try {
+      this.bridge(host)?.repaintEpd?.('a2')
+    } catch {
+      // Ignore bridge errors on press micro-feedback
+    }
   }
 
   repaint(mode: OnyxEpdMode = 'gc', host?: EpdBridgeHost): OnyxEpdStatus {

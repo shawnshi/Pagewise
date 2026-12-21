@@ -5,6 +5,7 @@
  */
 import { isTauri } from '../storage/types'
 import { automaticFontFamily, BUNDLED_READER_FAMILIES, type TypographyProfile } from './readerTypographyProfiles.ts'
+import { injectInstalledCjkPacksIntoDoc } from './cjkFontPacks.ts'
 
 export interface CustomFont {
   /** 展示名与 CSS font-family 名 (取自文件名) */
@@ -121,7 +122,10 @@ export function injectBundledFontsIntoDoc(doc: Document): Promise<void> {
   const work = (async () => {
     const source = document.querySelector<HTMLLinkElement>('link[data-pw-bundled-fonts]')
     if (!source) throw new Error('Bundled font stylesheet unavailable')
-    if (doc === document) return
+    if (doc === document) {
+      await injectInstalledCjkPacksIntoDoc(doc).catch(() => {})
+      return
+    }
     const css = await loadBundledFontCSS(source.href)
     // Inline the cached face declarations: repeated iframe navigation must not
     // depend on a cached <link>'s load event before pagination can settle.
@@ -129,6 +133,7 @@ export function injectBundledFontsIntoDoc(doc: Document): Promise<void> {
     style.dataset.pwBundledFonts = ''
     style.textContent = css
     ;(doc.head || doc.documentElement).append(style)
+    await injectInstalledCjkPacksIntoDoc(doc).catch(() => {})
   })()
   bundledDocumentLoads.set(doc, work)
   void work.catch(() => { if (bundledDocumentLoads.get(doc) === work) bundledDocumentLoads.delete(doc) })

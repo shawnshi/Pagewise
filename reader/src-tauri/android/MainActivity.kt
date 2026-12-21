@@ -33,8 +33,21 @@ import java.util.concurrent.atomic.AtomicInteger
 class MainActivity : TauriActivity() {
     private var nativeBackView: WebView? = null
     private var nativeManagementSurface: NativeManagementSurface? = null
+    private var managementHost: NativeManagementHost? = null
 
     internal fun managementWebView(): WebView? = nativeBackView
+
+    internal fun ensureManagementHost(): NativeManagementHost {
+        managementHost?.let { return it }
+        return NativeManagementHost(
+            this,
+            ::managementWebView,
+            ::repaintManagementSurface,
+        ).also {
+            attachManagementSurface(it)
+            managementHost = it
+        }
+    }
 
     internal fun onyxBridgeInstance(): OnyxSdkBridge? = onyxBridge
 
@@ -133,6 +146,31 @@ class MainActivity : TauriActivity() {
                 .put("memoryClassMb", memory.memoryClass)
                 .toString()
         bridge.ingestExternalIntent(intent, nativeBackView)
+        scheduleNativeColdStart()
+    }
+
+    private fun scheduleNativeColdStart() {
+        val appContext = applicationContext
+        Thread(
+            {
+                val readyForColdStart =
+                    runCatching {
+                        val status = NativeStateStore(appContext).use { it.command("status", org.json.JSONObject()) }
+                        if (status.optString("state") != "complete") return@runCatching false
+                        NativeLibraryRepository(appContext).use { }
+                        true
+                    }.getOrDefault(false)
+                if (!readyForColdStart) return@Thread
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    val host = ensureManagementHost()
+                    if (!host.isWebReady() && !host.isColdStarted()) {
+                        host.coldStartLibrary()
+                    }
+                }
+            },
+            "pagewise-native-cold-start",
+        ).start()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -143,7 +181,6 @@ class MainActivity : TauriActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (nativeManagementSurface?.handleKey(event) == true) {
-            repaintManagementSurface()
             return true
         }
         if (onyxBridge?.handleHardwareKeyEvent(nativeBackView, event) == true) {
@@ -171,7 +208,7 @@ class MainActivity : TauriActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        onyxBridge?.scheduleOverlayRepaint(nativeBackView, "gc", 120)
+        onyxBridge?.scheduleOverlayRepaint(nativeBackView, "gu", 80)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -182,6 +219,7 @@ class MainActivity : TauriActivity() {
     override fun onDestroy() {
         nativeManagementSurface?.close()
         nativeManagementSurface = null
+        managementHost = null
         synchronized(performanceRecords) { performanceProbe = false }
         readerWindow.destroy()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

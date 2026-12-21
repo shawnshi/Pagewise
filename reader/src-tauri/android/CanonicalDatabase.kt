@@ -97,11 +97,11 @@ internal object CanonicalDatabase {
             try {
                 db.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToNext() }
                 db.execSQL("PRAGMA temp_store=MEMORY")
-                db.execSQL("PRAGMA cache_size=-16000")
+                db.execSQL("PRAGMA cache_size=-4000")
                 if (!readOnly) {
                     db.execSQL("PRAGMA synchronous=NORMAL")
                 }
-                runCatching { db.rawQuery("PRAGMA mmap_size=67108864", null).use { it.moveToNext() } }
+                runCatching { db.rawQuery("PRAGMA mmap_size=33554432", null).use { it.moveToNext() } }
             } catch (e: Throwable) {
                 runCatching { db.close() }
                 throw e

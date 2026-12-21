@@ -104,6 +104,11 @@ internal class NativeLibraryPanel(
     private val main = Handler(Looper.getMainLooper())
     private val root = column()
     private val pageRoot = column()
+    private var booksRecycler: androidx.recyclerview.widget.RecyclerView? = null
+    private var booksAdapter: NativeRecyclerAdapter? = null
+    private var activeBooksToken: Long = -1L
+    private var activeBooksCardBuilder: ((JSONObject, () -> Unit, () -> Unit) -> View)? = null
+    private var activeBooksReturnTargetFound = false
     private var keywordInput: EditText? = null
     private val keywordSearch = NativeLibrarySearch()
     private val searchCommit = Runnable { commitSearch() }
@@ -448,6 +453,17 @@ internal class NativeLibraryPanel(
             state.selected.clear()
         }
         ask("action.librarySessionGet") { result, error ->
+            if (error == "native_pages_not_ready") {
+                if (defaults.length() == 0) {
+                    defaults = JSONObject().put("page", 1).put("pageSize", 12).put("sortBy", "recent")
+                }
+                if (session.length() == 0) {
+                    session.put("page", 1).put("pageSize", 12).put("sortBy", "recent")
+                }
+                installSearch()
+                loadColdStartBooks()
+                return@ask
+            }
             if (error != null || result == null) {
                 showFailure(error ?: "invalid_response")
                 return@ask
@@ -499,6 +515,10 @@ internal class NativeLibraryPanel(
                 if (token != epoch) return@ask
                 loading = false
                 keywordSearch.settled()
+                if (error == "native_pages_not_ready") {
+                    loadColdStartBooks()
+                    return@ask
+                }
                 if (error != null || result == null || !result.optBoolean("ok")) {
                     showFailure(error ?: "invalid_response")
                     return@ask
@@ -539,6 +559,88 @@ internal class NativeLibraryPanel(
             }
         } else {
             query()
+        }
+    }
+
+    private fun loadColdStartBooks() {
+        if (closed || fatalDatabase) return
+        val token = ++epoch
+        loading = true
+        failed = false
+        val pageSize = session.optInt("pageSize", 12).coerceIn(1, 60)
+        val reqPage = session.optInt("page", 1).coerceAtLeast(1)
+        val sortRaw = session.optString("sortBy", "recent")
+        val repoSort = if (sortRaw in setOf("recent", "title", "author", "added", "pinned")) sortRaw else "recent"
+        val payload =
+            JSONObject()
+                .put("readingOnly", reading)
+                .put("offset", (reqPage - 1) * pageSize)
+                .put("limit", pageSize)
+                .put("sort", repoSort)
+        val kw = session.optString("keyword").trim()
+        if (kw.isNotEmpty()) payload.put("query", kw)
+        ask("library.books", payload) { result, error ->
+            if (token != epoch) return@ask
+            loading = false
+            keywordSearch.settled()
+            if (error != null || result == null) {
+                showFailure(error ?: "invalid_response")
+                return@ask
+            }
+            val rawItems = result.optJSONArray("items") ?: JSONArray()
+            val normalizedItems = JSONArray()
+            for (i in 0 until rawItems.length()) {
+                val item = JSONObject(rawItems.getJSONObject(i).toString())
+                if (!item.has("supported")) item.put("supported", true)
+                if (!item.has("effectiveReadingStatus")) {
+                    val explicit = item.optString("readingStatus", "").takeIf { it.isNotBlank() && it != "null" }
+                    val effective =
+                        explicit
+                            ?: if (item.optLong("lastReadAt", 0L) > 0L) "reading" else "unmarked"
+                    item.put("effectiveReadingStatus", effective)
+                }
+                normalizedItems.put(item)
+            }
+            val total = result.optInt("total", normalizedItems.length())
+            val totalPages = if (total == 0) 1 else (total + pageSize - 1) / pageSize
+            val safePage = reqPage.coerceIn(1, totalPages)
+            val safeSession =
+                JSONObject(session.toString())
+                    .put("page", safePage)
+                    .put("pageSize", pageSize)
+                    .put("sortBy", sortRaw)
+            val synthetic =
+                JSONObject()
+                    .put("ok", true)
+                    .put("page", safePage)
+                    .put("pageSize", pageSize)
+                    .put("total", total)
+                    .put("totalPages", totalPages)
+                    .put("allCount", total)
+                    .put("readingSeconds", 0.0)
+                    .put(
+                        "tabCounts",
+                        JSONObject()
+                            .put("reading", if (reading) total else 0)
+                            .put("wanted", 0)
+                            .put("paused", 0)
+                            .put("finished", 0)
+                            .put("abandoned", 0),
+                    )
+                    .put("selectionToken", "cold-start")
+                    .put("session", safeSession)
+                    .put("facets", JSONObject().put("categoryFilter", JSONArray()))
+                    .put("items", normalizedItems)
+            try {
+                current = synthetic
+                if (reading) state.reading = safeSession else state.library = safeSession
+                status.text = ""
+                draw(synthetic, token)
+            } catch (_: org.json.JSONException) {
+                showFailure("invalid_response")
+            }
+            resumeSearchWhenIdle()
+            repaint()
         }
     }
 
@@ -966,13 +1068,13 @@ internal class NativeLibraryPanel(
         notice.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
         onSummary(
             if (reading) {
-                val tabCounts = result.optJSONObject("tabCounts")
-                val activeCount = tabCounts?.optInt("reading") ?: result.optInt("total")
+                val tabCounts = result.optJSONObject("tabCounts") ?: JSONObject()
+                val activeCount = tabCounts.optInt("reading", result.optInt("total"))
                 "$activeCount " + tr("在读", "reading") + " · " + tr("累计", "Total") +
-                    " ${(result.getDouble("readingSeconds") / 60).toInt()} min"
+                    " ${(result.optDouble("readingSeconds", 0.0) / 60).toInt()} min"
             } else {
                 "${result.getInt("allCount")} " + tr("本/篇", "books/papers") + " · " + tr("累计阅读", "Cumulative reading") +
-                    " ${(result.getDouble("readingSeconds") / 60).toInt()} min"
+                    " ${(result.optDouble("readingSeconds", 0.0) / 60).toInt()} min"
             },
         )
         currentPageNumber = result.optInt("page", 1).coerceAtLeast(1)
@@ -984,8 +1086,8 @@ internal class NativeLibraryPanel(
             }
         }
         if (reading) {
-            val counts = result.getJSONObject("tabCounts")
-            val readingTabs =
+            val counts = result.optJSONObject("tabCounts") ?: JSONObject()
+            val tabDefs =
                 listOf(
                     "reading" to tr("在读", "Reading"),
                     "recent" to tr("最近", "Recent"),
@@ -993,8 +1095,15 @@ internal class NativeLibraryPanel(
                     "paused" to tr("暂缓", "Paused"),
                     "finished" to tr("已读", "Finished"),
                     "abandoned" to tr("弃读", "Abandoned"),
-                ).map { (id, label) ->
-                    (if (id == "recent") tr("最近阅读", "Recent reading") else "$label (${counts.getInt(id)})") to
+                )
+            for ((id, _) in tabDefs) {
+                if (id != "recent" && counts.optInt(id, 0) < 0) {
+                    throw org.json.JSONException("invalid_tab_count")
+                }
+            }
+            val readingTabs =
+                tabDefs.map { (id, label) ->
+                    (if (id == "recent") tr("最近阅读", "Recent reading") else "$label (${counts.optInt(id, 0)})") to
                         {
                             state.tab = id
                             session.put("page", 1)
@@ -1347,121 +1456,147 @@ internal class NativeLibraryPanel(
             root.addView(buildTopPagerBar(currentPageNumber, totalPageCount, totalItems, surfaceBg()))
         }
         val activeMode = activeViewMode()
-        val useGridContainer = activeMode in listOf("grid", "two-col")
-        val itemHost: ViewGroup =
-            if (useGridContainer) {
-                NativeBookGridLayout(
-                    activity,
-                    minCellDp = if (activeMode == "grid") 160 else 340,
-                    maxColumns = if (activeMode == "grid") 4 else 2,
-                    spacingDp = 12,
-                ).also { root.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)) }
-            } else {
-                root
+        val widthDp = activity.resources.displayMetrics.widthPixels / activity.resources.displayMetrics.density
+        val spanCount =
+            when (activeMode) {
+                "grid" -> (widthDp / 160f).toInt().coerceIn(2, 4)
+                "two-col" -> if (widthDp >= 680f) 2 else 1
+                else -> 1
             }
         val cardBuilder: (JSONObject, () -> Unit, () -> Unit) -> View =
             if (activeMode == "grid" && makeGridCard != null) makeGridCard else makeCard
-        val idArray = JSONArray()
-        data class PendingCard(val id: String, val wrapper: LinearLayout, val placeholder: View, val view: JSONObject, val check: CheckBox)
-        val pendingCards = ArrayList<PendingCard>()
-        var returnCardDirect: View? = null
-        for (i in 0 until items.length()) {
-            val view = items.getJSONObject(i)
-            val id = view.getString("id")
-            val hasCompleteFields = view.has("fileName")
-            if (hasCompleteFields && view.optBoolean("hasCover") && !view.has("coverPath")) {
-                val safeId = id.isNotEmpty() && id != "." && id != ".." && !id.contains('/') && !id.contains('\\') && !id.contains('\u0000')
+        activeBooksToken = token
+        activeBooksCardBuilder = cardBuilder
+        activeBooksReturnTargetFound = false
+
+        val adapter =
+            booksAdapter
+                ?: NativeRecyclerAdapter(
+                    createItemView = { _, _ -> column() },
+                    bindItemView = { holder, item ->
+                        val wrapper = holder.contentView as LinearLayout
+                        wrapper.removeAllViews()
+                        val view = item.payload as? JSONObject ?: return@NativeRecyclerAdapter
+                        val id = item.id
+                        val hasCompleteFields = view.has("fileName")
+                        val check =
+                            CheckBox(activity).apply {
+                                text = tr("选择", "Select") + " · " + view.optString("title")
+                                setTextColor(ink)
+                                isChecked = id in state.selected
+                                visibility = View.GONE
+                                setOnCheckedChangeListener { _, checked ->
+                                    if (!canAct()) return@setOnCheckedChangeListener
+                                    if (checked) state.selected.add(id) else state.selected.remove(id)
+                                    selectionStatus.text = tr("已选择", "Selected") + " ${state.selected.size}"
+                                    wrapper.getChildAt(wrapper.childCount - 1)?.isSelected = checked
+                                }
+                            }
+                        wrapper.addView(check)
+                        val builder = activeBooksCardBuilder ?: makeCard
+                        val card =
+                            builder(view, {
+                                if (!view.optBoolean("supported", true)) {
+                                    status.text =
+                                        tr("此旧格式已停止阅读支持；元数据保留。", "This legacy format is no longer readable; metadata is retained.")
+                                } else {
+                                    remember(id) { openReader(view) }
+                                }
+                            }, {
+                                if (state.manage) {
+                                    if (canAct()) check.isChecked = !check.isChecked
+                                } else {
+                                    remember(id) { openDetails(view) }
+                                }
+                            })
+                        wrapper.addView(card)
+                        if (hasCompleteFields && state.returnToId == id && !activeBooksReturnTargetFound) {
+                            activeBooksReturnTargetFound = true
+                            val targetToken = activeBooksToken
+                            card.post {
+                                if (!closed && targetToken == epoch && card.isAttachedToWindow) {
+                                    card.requestRectangleOnScreen(Rect(0, 0, card.width, card.height), true)
+                                    state.returnToId = ""
+                                }
+                            }
+                        }
+                    },
+                ).also { booksAdapter = it }
+
+        val recycler =
+            booksRecycler
+                ?: (
+                    if (spanCount > 1) {
+                        NativeRecyclerList.createGrid(activity, spanCount, adapter)
+                    } else {
+                        NativeRecyclerList.createList(activity, adapter)
+                    }
+                ).also { booksRecycler = it }
+        NativeRecyclerList.applyLayoutMode(recycler, spanCount)
+        (recycler.parent as? ViewGroup)?.removeView(recycler)
+        root.addView(
+            recycler,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+
+        fun withResolvedCover(raw: JSONObject, complete: Boolean): JSONObject {
+            val id = raw.optString("id")
+            if (complete && raw.optBoolean("hasCover") && !raw.has("coverPath")) {
+                val safeId =
+                    id.isNotEmpty() && id != "." && id != ".." &&
+                        !id.contains('/') && !id.contains('\\') && !id.contains('\u0000')
                 if (safeId) {
                     val localCover = resolveCoverPath(id)
-                    if (localCover.isNotEmpty()) view.put("coverPath", localCover)
+                    if (localCover.isNotEmpty()) {
+                        return JSONObject(raw.toString()).put("coverPath", localCover)
+                    }
                 }
             }
-            val wrapper = column()
-            val check =
-                CheckBox(activity).apply {
-                    text = tr("选择", "Select") + " · " + view.getString("title")
-                    setTextColor(ink)
-                    isChecked =
-                        id in state.selected
-                    visibility = View.GONE
-                    setOnCheckedChangeListener {
-                        _,
-                        checked,
-                        ->
-                        if (!canAct()) return@setOnCheckedChangeListener
-                        if (checked) state.selected.add(id) else state.selected.remove(id)
-                        selectionStatus.text = tr("已选择", "Selected") + " ${state.selected.size}"
-                        wrapper.getChildAt(wrapper.childCount - 1)?.isSelected = checked
-                    }
-                }
-            wrapper.addView(check)
-            val card =
-                cardBuilder(view, {
-                    if (!view.optBoolean("supported", true)) {
-                        status.text =
-                            tr("此旧格式已停止阅读支持；元数据保留。", "This legacy format is no longer readable; metadata is retained.")
-                    } else {
-                        remember(id) { openReader(view) }
-                    }
-                }, { if (state.manage) check.isChecked = !check.isChecked else remember(id) { openDetails(view) } })
-            wrapper.addView(card)
-            itemHost.addView(wrapper)
-            if (hasCompleteFields) {
-                if (state.returnToId == id) returnCardDirect = card
-            } else {
+            return raw
+        }
+
+        val idArray = JSONArray()
+        val initialList = ArrayList<NativeRecyclerItem>(items.length())
+        val pendingById = LinkedHashMap<String, JSONObject>()
+        for (i in 0 until items.length()) {
+            val rawView = items.getJSONObject(i)
+            val id = rawView.getString("id")
+            val hasCompleteFields = rawView.has("fileName")
+            val view = withResolvedCover(rawView, hasCompleteFields)
+            val fp = itemFingerprint(activeMode, view, hasCompleteFields)
+            initialList.add(NativeRecyclerItem(id, if (activeMode == "grid") 1 else 0, fp, view))
+            if (!hasCompleteFields) {
                 idArray.put(id)
-                pendingCards.add(PendingCard(id, wrapper, card, view, check))
+                pendingById[id] = rawView
             }
         }
-        if (returnCardDirect != null) {
-            val target = returnCardDirect
-            target.post {
-                if (!closed && token == epoch && target.isAttachedToWindow) {
-                    target.requestRectangleOnScreen(Rect(0, 0, target.width, target.height), true)
-                    state.returnToId = ""
-                }
-            }
-        }
-        if (pendingCards.isNotEmpty()) {
+        adapter.submitList(initialList)
+
+        if (pendingById.isNotEmpty()) {
             ask("library.booksByIds", JSONObject().put("ids", idArray)) { batchRes, err ->
                 if (token != epoch) return@ask
                 val booksObj = batchRes?.optJSONObject("books")
-                var returnCard: View? = null
-                for (entry in pendingCards) {
-                    val rawBook = booksObj?.optJSONObject(entry.id)
-                    if (err != null || rawBook == null) {
-                        if (err != null) {
-                            entry.wrapper.removeView(entry.placeholder)
-                            entry.wrapper.addView(text(entry.view.getString("title") + " · " + err))
-                        }
+                val updatedList = ArrayList<NativeRecyclerItem>(initialList.size)
+                for (entry in initialList) {
+                    val pendingView = pendingById[entry.id]
+                    if (pendingView == null) {
+                        updatedList.add(entry)
                         continue
                     }
-                    val book =
-                        JSONObject(rawBook.toString())
-                            .put("effectiveReadingStatus", entry.view.getString("effectiveReadingStatus"))
-                            .put("supported", entry.view.getBoolean("supported"))
-                    val card =
-                        cardBuilder(book, {
-                            if (!book.getBoolean("supported")) {
-                                status.text =
-                                    tr("此旧格式已停止阅读支持；元数据保留。", "This legacy format is no longer readable; metadata is retained.")
-                            } else {
-                                remember(entry.id) { openReader(book) }
-                            }
-                        }, { if (state.manage) entry.check.isChecked = !entry.check.isChecked else remember(entry.id) { openDetails(book) } })
-                    entry.wrapper.removeView(entry.placeholder)
-                    entry.wrapper.addView(card)
-                    if (state.returnToId == entry.id) returnCard = card
-                }
-                if (returnCard != null) {
-                    val target = returnCard
-                    target.post {
-                        if (!closed && token == epoch && target.isAttachedToWindow) {
-                            target.requestRectangleOnScreen(Rect(0, 0, target.width, target.height), true)
-                            state.returnToId = ""
-                        }
+                    val rawBook = booksObj?.optJSONObject(entry.id)
+                    if (err != null || rawBook == null) {
+                        updatedList.add(entry)
+                        continue
                     }
+                    val hydrated =
+                        JSONObject(rawBook.toString())
+                            .put("effectiveReadingStatus", pendingView.getString("effectiveReadingStatus"))
+                            .put("supported", pendingView.getBoolean("supported"))
+                    val book = withResolvedCover(hydrated, true)
+                    val fp = itemFingerprint(activeMode, book, true)
+                    updatedList.add(NativeRecyclerItem(entry.id, entry.viewType, fp, book))
                 }
+                adapter.submitList(updatedList)
                 repaint()
             }
         }
@@ -1937,11 +2072,49 @@ internal class NativeLibraryPanel(
         next()
     }
 
+    private fun itemFingerprint(
+        activeMode: String,
+        view: JSONObject,
+        complete: Boolean,
+    ): String {
+        val id = view.optString("id")
+        val progressNull = if (view.isNull("progress")) 1 else 0
+        val tags = view.optJSONArray("tags")?.toString() ?: ""
+        return buildString(160) {
+            append(activeMode).append('|')
+            append(if (state.manage) 1 else 0).append('|')
+            append(if (id in state.selected) 1 else 0).append('|')
+            append(if (complete) 1 else 0).append('|')
+            append(view.optString("title")).append('|')
+            append(view.optString("author")).append('|')
+            append(view.optString("publisher")).append('|')
+            append(view.optString("publicationDate")).append('|')
+            append(view.optString("format")).append('|')
+            append(view.optString("effectiveReadingStatus")).append('|')
+            append(progressNull).append(':').append(view.optDouble("progress", 0.0)).append('|')
+            append(view.optLong("pinnedAt", 0L)).append('|')
+            append(view.optString("fileAvailability")).append('|')
+            append(if (view.optBoolean("supported", true)) 1 else 0).append('|')
+            append(view.optDouble("readingSeconds", 0.0)).append('|')
+            append(view.optLong("lastReadAt", 0L)).append('|')
+            append(if (view.optBoolean("hasCover")) 1 else 0).append('|')
+            append(view.optString("coverPath")).append('|')
+            append(tags)
+        }
+    }
+
     private fun remember(
         id: String,
         next: () -> Unit,
     ) {
         if (navigating || failed || !canLeave()) return
+        if (current.optString("selectionToken") == "cold-start") {
+            state.returnToId = id
+            state.manage = false
+            state.selected.clear()
+            next()
+            return
+        }
         val token = epoch
         navigating = true
         val p =
@@ -2278,67 +2451,61 @@ internal class NativeLibraryPanel(
                 return
             }
             val ids = selected.drop(position).take(128)
-            val payload = JSONArray()
-            var at = 0
-
-            fun collect() {
-                if (at == ids.size) {
-                    ask(
-                        "action.libraryTagBatch",
-                        JSONObject()
-                            .put(
-                                "operation",
-                                if (clear) "clear" else "add",
-                            ).put("items", payload)
-                            .put("tags", JSONArray(tags))
-                            .put("confirmLockedChanges", clear),
-                    ) { result, failure ->
-                        if (failure != null || result == null) {
-                            finish(true, failure ?: "commit_outcome_unknown")
-                            return@ask
-                        }
-                        val rows = result.getJSONArray("results")
-                        var readFailed = false
-                        for (i in 0 until rows.length()) {
-                            val row = rows.getJSONObject(i)
-                            if (row.optBoolean("ok")) {
-                                succeeded++
-                                state.selected.remove(row.getString("id"))
-                            }
-                            if (row.optString("code") ==
-                                "book_read_failed"
-                            ) {
-                                readFailed = true
-                            }
-                        }
-                        if (result.optBoolean("outcomeUnknown") ||
-                            readFailed
-                        ) {
-                            finish(result.optBoolean("outcomeUnknown"), result.toString().take(800))
-                        } else {
-                            position += ids.size
-                            main.post { chunk() }
-                        }
-                    }
-                    return
+            val idList = JSONArray().apply { ids.forEach { put(it) } }
+            ask("library.booksByIds", JSONObject().put("ids", idList)) { resp, error ->
+                if (error != null || resp == null) {
+                    finish(false, "read:${error ?: "invalid_response"}")
+                    return@ask
                 }
-                ask("library.book", JSONObject().put("id", ids[at])) { book, error ->
-                    if (error != null || book == null) {
-                        finish(false, "read:${error ?: "invalid_response"}")
+                val map = resp.optJSONObject("books") ?: JSONObject()
+                val payload = JSONArray()
+                for (bookId in ids) {
+                    val dto = map.optJSONObject(bookId)
+                    if (dto == null) {
+                        finish(false, "read:book_not_found")
                         return@ask
                     }
-                    val dto = book.getJSONObject("book")
                     payload.put(
-                        JSONObject().put("id", ids[at]).put("expectedTags", dto.getJSONArray("tags")).put(
+                        JSONObject().put("id", bookId).put("expectedTags", dto.getJSONArray("tags")).put(
                             "expectedRevision",
                             dto.optJSONObject("classification")?.optInt("revision") ?: 0,
                         ),
                     )
-                    at++
-                    collect()
+                }
+                ask(
+                    "action.libraryTagBatch",
+                    JSONObject()
+                        .put(
+                            "operation",
+                            if (clear) "clear" else "add",
+                        ).put("items", payload)
+                        .put("tags", JSONArray(tags))
+                        .put("confirmLockedChanges", clear),
+                ) { result, failure ->
+                    if (failure != null || result == null) {
+                        finish(true, failure ?: "commit_outcome_unknown")
+                        return@ask
+                    }
+                    val rows = result.getJSONArray("results")
+                    var readFailed = false
+                    for (i in 0 until rows.length()) {
+                        val row = rows.getJSONObject(i)
+                        if (row.optBoolean("ok")) {
+                            succeeded++
+                            state.selected.remove(row.getString("id"))
+                        }
+                        if (row.optString("code") == "book_read_failed") {
+                            readFailed = true
+                        }
+                    }
+                    if (result.optBoolean("outcomeUnknown") || readFailed) {
+                        finish(result.optBoolean("outcomeUnknown"), result.toString().take(800))
+                    } else {
+                        position += ids.size
+                        main.post { chunk() }
+                    }
                 }
             }
-            collect()
         }
         chunk()
     }

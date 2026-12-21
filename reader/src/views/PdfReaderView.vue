@@ -72,7 +72,6 @@ import { onyxEpd } from '../services/onyxEpd'
 import { onyxFrontLight, type OnyxLightPresetId } from '../services/onyxFrontLight'
 import { onyxNativeAccelerator } from '../services/onyxNativeAccelerator'
 import {
-  detectWhiteMarginBox,
   nextAcademicStep,
   cropAndQuadrantViewportRect,
   FULL_PAGE_CROP,
@@ -467,6 +466,7 @@ function rasterTargetFor(pageNum: number, w: number, h: number, priority: number
   const key = `${priority === 2 ? 'thumbnail' : 'page'}:${pageNum}:${settings.pdf.renderer}:${width}x${height}:${w}x${h}`
   return { key, width, height }
 }
+const cropDetectInFlight = new Set<number>()
 async function renderRasterCanvas(pageNum: number, w: number, h: number, priority = 0, density = DPR()): Promise<HTMLCanvasElement> {
   const { key, width, height } = rasterTargetFor(pageNum, w, h, priority, density)
   if (priority === 0) bitmapCache.pin(key)
@@ -475,6 +475,26 @@ async function renderRasterCanvas(pageNum: number, w: number, h: number, priorit
   const client = rasterClient
   if (!client || !readerAlive) throw new DOMException('PDF closed', 'AbortError')
   const revision = rasterRevision
+  // Detect white margins at low resolution in the worker before full-res raster to avoid a 48 MB GPU readback stall.
+  if (autoCropEnabled.value && priority === 0 && !pageCropBoxes.value.has(pageNum) && !cropDetectInFlight.has(pageNum)) {
+    cropDetectInFlight.add(pageNum)
+    try {
+      const detected = await client.detectCrop(pageNum - 1, revision, 360, 0)
+      if (!readerAlive || revision !== rasterRevision) throw new DOMException('Obsolete PDF raster', 'AbortError')
+      const nextMap = new Map(pageCropBoxes.value)
+      nextMap.set(pageNum, detected)
+      pageCropBoxes.value = nextMap
+      if (detected.cropped && bookPaged.value && pageNum === currentPage.value) {
+        queueMicrotask(() => { if (readerAlive) void renderPaged() })
+      }
+    } catch (cropError) {
+      if (!readerAlive || revision !== rasterRevision || (cropError instanceof DOMException && cropError.name === 'AbortError')) {
+        throw cropError
+      }
+      /* otherwise fall back to uncropped render */
+    }
+    finally { cropDetectInFlight.delete(pageNum) }
+  }
   const { bitmap, renderer } = await client.render({ page: pageNum - 1, width, height, renderer: settings.pdf.renderer }, revision, priority)
   try {
     if (!readerAlive || revision !== rasterRevision) throw new DOMException('Obsolete PDF raster', 'AbortError')
@@ -487,18 +507,6 @@ async function renderRasterCanvas(pageNum: number, w: number, h: number, priorit
     canvas.style.height = `${h}px`
     const ctx = canvas.getContext('2d', { alpha: false })!
     ctx.drawImage(bitmap, 0, 0)
-    if (autoCropEnabled.value && priority === 0 && !pageCropBoxes.value.has(pageNum)) {
-      try {
-        const img = ctx.getImageData(0, 0, canvas.width, canvas.height)
-        const detected = detectWhiteMarginBox(img.data, canvas.width, canvas.height)
-        const nextMap = new Map(pageCropBoxes.value)
-        nextMap.set(pageNum, detected)
-        pageCropBoxes.value = nextMap
-        if (detected.cropped && bookPaged.value && pageNum === currentPage.value) {
-          queueMicrotask(() => { if (readerAlive) void renderPaged() })
-        }
-      } catch { /* ignore readback failure */ }
-    }
     canvas.dataset.renderer = renderer
     if (!bitmapCache.set(key, canvas, 256 + width * height * 4)) {
       canvas.width = canvas.height = 0
@@ -721,13 +729,20 @@ async function setPagedFit(fit: 'fitH' | 'fitW') {
   await applyZoom(fit === 'fitH' ? 'fit-page' : 'fit-width')
 }
 
+// 渲染器链接缓存 (换书/卸载清空)
+const pageLinksCache = new Map<number, ReturnType<PdfiumDoc['links']>>()
 /** PDFium 链接层: 内链跳转 + 外链系统浏览器 */
 function renderPdmLinks(holder: HTMLElement, num: number) {
   const host = holder.querySelector<HTMLElement>('.p-links')
   if (!host || !pdm) return
   host.replaceChildren()
   const display = displaySizeOf(num)
-  for (const ln of pdm.links(num - 1)) {
+  let links = pageLinksCache.get(num)
+  if (!links) {
+    links = pdm.links(num - 1)
+    pageLinksCache.set(num, links)
+  }
+  for (const ln of links) {
     const el = document.createElement('a')
     el.className = 'p-link'
     el.style.left = `${ln.x * display.sx}px`
@@ -1705,7 +1720,7 @@ function setupThumbnailObserver() {
 
 function scrollActiveThumbnailIntoView() {
   if (!thumbnailOpen.value) return
-  setupThumbnailObserver()
+  if (!thumbnailObserver) setupThumbnailObserver()
   const holder = thumbnailHolderOf(currentPage.value)
   holder?.scrollIntoView({ block: 'nearest' })
   queueThumbnail(currentPage.value, true)
@@ -2042,7 +2057,6 @@ async function activatePdfSearchHit(index: number) {
 
 async function runPdfSearch() {
   clearTimeout(pdfSearchTimer)
-  clearInterval(pdfClockTimer)
   const query = pdfSearchQuery.value.trim()
   const needle = querySearchUnits(query)
   const session = ++pdfSearchSession
@@ -2087,7 +2101,6 @@ async function runPdfSearch() {
 
 function schedulePdfSearch() {
   clearTimeout(pdfSearchTimer)
-  clearInterval(pdfClockTimer)
   pdfSearchSession++
   if (!pdfSearchQuery.value.trim()) {
     pdfSearchResults.value = []
@@ -2389,7 +2402,7 @@ function touchDistance(touches: TouchList): number {
 
 function onPdfTouchStart(e: TouchEvent) {
   if (e.touches.length >= 2) {
-    onyxEpd.enterFastMode('pdf-zoom', 'du')
+    onyxEpd.enterFastMode('pdf-zoom', 'x')
     touchGesture = {
       x: 0,
       y: 0,
@@ -2804,10 +2817,13 @@ function onHolderClick(e: MouseEvent, page: number) {
     activeAnnotation.value = { ...hit.a }
     return
   }
-  const viewportWidth = Math.max(1, window.innerWidth)
-  const viewportHeight = Math.max(1, window.innerHeight)
-  const ratioX = e.clientX / viewportWidth
-  const ratioY = e.clientY / viewportHeight
+  const scrollerRect = scroller.value?.getBoundingClientRect()
+  const paneLeft = scrollerRect && scrollerRect.width > 1 ? scrollerRect.left : 0
+  const paneTop = scrollerRect && scrollerRect.height > 1 ? scrollerRect.top : 0
+  const viewportWidth = Math.max(1, scrollerRect && scrollerRect.width > 1 ? scrollerRect.width : window.innerWidth)
+  const viewportHeight = Math.max(1, scrollerRect && scrollerRect.height > 1 ? scrollerRect.height : window.innerHeight)
+  const ratioX = (e.clientX - paneLeft) / viewportWidth
+  const ratioY = (e.clientY - paneTop) / viewportHeight
   const tapLayout = settings.readingMode.eink.tapZoneLayout
     ?? (settings.readingMode.eink.oneHandedTapZones ? 'right' : 'standard')
   const resolveAction = (): 'prev' | 'next' | 'bars' => {
@@ -4105,8 +4121,12 @@ onBeforeUnmount(() => {
   rasterClient?.close()
   rasterClient = null
   bitmapCache.clear()
+  paragraphCache.clear()
+  pageLinksCache.clear()
+  cropDetectInFlight.clear()
   prefetchQueue.length = 0
   sourcePdfBlob = null
+  nativeSpeechBlob = null
 })
 </script>
 
@@ -6505,7 +6525,7 @@ onBeforeUnmount(() => {
 }
 .thumbnail-drawer {
   padding: 14px 12px 28px;
-  scroll-behavior: smooth;
+  scroll-behavior: auto;
   overscroll-behavior: contain;
 }
 .thumbnail-item {
@@ -6546,12 +6566,12 @@ onBeforeUnmount(() => {
   border: 1px solid color-mix(in srgb, var(--border) 84%, #9aa6b5);
   border-radius: 2px;
   background: #fff;
-  box-shadow: 0 2px 7px rgba(34, 45, 61, 0.12);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  box-shadow: none;
+  transition: none;
 }
 .thumbnail-item.active .thumbnail-sheet {
-  border-color: color-mix(in srgb, var(--brand) 82%, white);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 16%, transparent), 0 3px 10px rgba(34, 45, 61, 0.14);
+  border: 2px solid var(--border-strong);
+  box-shadow: none;
 }
 .thumbnail-skeleton,
 .thumbnail-canvas {
@@ -6560,11 +6580,8 @@ onBeforeUnmount(() => {
   display: block;
 }
 .thumbnail-skeleton {
-  background:
-    linear-gradient(90deg, transparent 25%, var(--skeleton-shine) 50%, transparent 75%),
-    var(--skeleton);
-  background-size: 220% 100%, 100% 100%;
-  animation: thumbnail-shimmer 1.35s ease-in-out infinite;
+  background: var(--skeleton);
+  animation: none;
 }
 .thumbnail-ready .thumbnail-skeleton {
   display: none;

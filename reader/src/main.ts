@@ -6,6 +6,8 @@ import { router } from './router'
 import './styles/main.css'
 import { isTauri } from './storage/types'
 import { installAndroidSafeArea } from './services/systemBars'
+import { onyxEpd } from './services/onyxEpd'
+import { syncPhysicalViewportVars } from './stores/layout'
 import { errorCode, hasNativeState, initializeNativeState } from './services/nativeState'
 import { initializeNativePages } from './services/nativePages'
 
@@ -24,6 +26,30 @@ if (isTauri() && 'serviceWorker' in navigator) {
 }
 
 installAndroidSafeArea()
+syncPhysicalViewportVars()
+
+// Global <30ms A2 press micro-feedback for E-Ink interactive controls (Spec v2.1 §1.2 #4 / GAP-01)
+if (typeof document !== 'undefined') {
+  const PRESS_SELECTOR = 'button:not(:disabled), .btn:not(:disabled), [role="button"], [role="menuitem"], .eink-hit-target'
+  let activePressedEl: HTMLElement | null = null
+  const clearPressed = () => {
+    if (activePressedEl) {
+      activePressedEl.classList.remove('is-pressed')
+      activePressedEl = null
+    }
+  }
+  document.addEventListener('pointerdown', e => {
+    if (!document.documentElement.classList.contains('pagewise-eink') && !document.querySelector('.lr-eink')) return
+    const target = (e.target instanceof Element ? e.target.closest(PRESS_SELECTOR) : null) as HTMLElement | null
+    if (!target) return
+    clearPressed()
+    activePressedEl = target
+    target.classList.add('is-pressed')
+    onyxEpd.pulsePressA2()
+  }, { capture: true, passive: true })
+  document.addEventListener('pointerup', clearPressed, { capture: true, passive: true })
+  document.addEventListener('pointercancel', clearPressed, { capture: true, passive: true })
+}
 
 async function bootstrap() {
   const target = document.getElementById('app')

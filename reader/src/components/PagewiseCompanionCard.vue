@@ -107,35 +107,22 @@ function schedule() {
 function observe() {
   stopObserving()
   const cleanups: (() => void)[] = []
-  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
-  if (el.value) resize?.observe(el.value)
   let doc: Document | null = state.value?.target.range.startContainer.ownerDocument ?? null
   const docs = new Set<Document>()
   while (doc && !docs.has(doc)) {
     docs.add(doc)
     const view: Window | null = doc.defaultView
     if (!view) break
-    view.addEventListener('resize', schedule)
-    doc.addEventListener('scroll', schedule, true)
-    doc.addEventListener('load', schedule, true)
+    view.addEventListener('resize', schedule, { passive: true })
+    doc.addEventListener('scroll', schedule, { capture: true, passive: true })
     const current = doc
     cleanups.push(() => {
       view.removeEventListener('resize', schedule)
       current.removeEventListener('scroll', schedule, true)
-      current.removeEventListener('load', schedule, true)
     })
-    resize?.observe(doc.documentElement)
-    if (typeof MutationObserver !== 'undefined') {
-      const mutations = new MutationObserver(records => {
-        if (records.some(record => !(record.target instanceof Element ? record.target : record.target.parentElement)?.closest('.dj-card-layer, .dj-status-dot'))) schedule()
-      })
-      mutations.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, characterData: true })
-      cleanups.push(() => mutations.disconnect())
-    }
     if (view === window) break
     try {
       const frameElement = view.frameElement
-      if (frameElement) resize?.observe(frameElement)
       doc = frameElement?.ownerDocument ?? null
     } catch { break }
   }
@@ -144,7 +131,6 @@ function observe() {
   viewport?.addEventListener('scroll', schedule)
   window.addEventListener('resize', schedule)
   stopObserving = () => {
-    resize?.disconnect()
     cleanups.forEach(cleanup => cleanup())
     viewport?.removeEventListener('resize', schedule)
     viewport?.removeEventListener('scroll', schedule)
@@ -386,7 +372,7 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--border);
 }
 .dj-card-actions button {
-  min-height: 44px;
+  min-height: var(--eink-hit-target-min, 48px);
   font-size: 14px;
   font-weight: 600;
   padding: 6px 14px;

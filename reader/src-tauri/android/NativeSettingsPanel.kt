@@ -1351,7 +1351,6 @@ internal class NativeSettingsPanel(
                 }
             }.apply {
                 NativeUi.styleEditorialRailItem(this, false, ink, this@NativeSettingsPanel.background)
-                background = NativeUi.bottomRuleBackground(activity, this@NativeSettingsPanel.background)
                 gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(8) }
             }
@@ -1508,15 +1507,30 @@ internal class NativeSettingsPanel(
             searchResults.addView(card)
         }
         refreshSearchResults = { rebuildSearchResults() }
+        var pendingSearchRunnable: Runnable? = null
+        val searchHandler = android.os.Handler(android.os.Looper.getMainLooper())
         searchInput.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: android.text.Editable?) {
+                if (s != null && android.view.inputmethod.BaseInputConnection.getComposingSpanStart(s) >= 0) return
                 val next = s?.toString() ?: ""
                 if (next != searchQuery) {
                     searchQuery = next
-                    rebuildSearchResults()
-                    repaint()
+                    pendingSearchRunnable?.let { searchHandler.removeCallbacks(it) }
+                    if (next.isBlank()) {
+                        rebuildSearchResults()
+                        repaint()
+                    } else {
+                        val r = Runnable {
+                            if (!closed) {
+                                rebuildSearchResults()
+                                repaint()
+                            }
+                        }
+                        pendingSearchRunnable = r
+                        searchHandler.postDelayed(r, 280L)
+                    }
                 }
             }
         })

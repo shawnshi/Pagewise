@@ -28,6 +28,8 @@ internal class NativeManagementHost(
     private val inFlight = mutableSetOf<String>()
     private var registered = emptySet<String>()
     private var ready = false
+    private var coldStarted = false
+    private var pendingWebNavigation: String? = null
     private var closed = false
     private val visibility = NativePageVisibilityFence()
     private val dispatcher =
@@ -38,6 +40,18 @@ internal class NativeManagementHost(
             ::libraryMutated,
         )
     private val pages = NativePagesController(activity, dispatcher::request, ::navigate, repaint)
+
+    fun isWebReady(): Boolean = ready
+
+    fun isColdStarted(): Boolean = coldStarted
+
+    fun coldStartLibrary() {
+        requireMain()
+        if (ready || coldStarted) return
+        coldStarted = true
+        pages.show("library", JSONObject())
+        main.post { if (!closed) repaint() }
+    }
 
     fun ready(handlers: JSONArray): JSONObject {
         requireMain()
@@ -51,6 +65,15 @@ internal class NativeManagementHost(
         ready = true
         val session = UUID.randomUUID().toString()
         visibility.beginSession(session)
+        if (!pendingWebNavigation.isNullOrEmpty()) {
+            main.post {
+                val pendingPath = pendingWebNavigation
+                if (!pendingPath.isNullOrEmpty() && !closed && ready && webView() != null) {
+                    pendingWebNavigation = null
+                    runCatching { emit("pagewise-native-navigate", JSONObject().put("path", pendingPath)) }
+                }
+            }
+        }
         return JSONObject()
             .put(
                 "ready",
@@ -58,6 +81,7 @@ internal class NativeManagementHost(
             ).put("version", 1)
             .put("session", session)
             .put("visibilityLeaseMs", NativePageVisibilityFence.LEASE_MS)
+            .put("coldStarted", coldStarted)
     }
 
     private fun whole(value: Any): Long {
@@ -139,7 +163,53 @@ internal class NativeManagementHost(
     private fun navigate(path: String) {
         requireMain()
         if (path != "@back" && !path.startsWith('/')) throw NativeStateFailure("invalid_route")
+        if (!ready || webView() == null) {
+            if (handleColdStartNavigation(path)) return
+            pendingWebNavigation = path
+            return
+        }
         emit("pagewise-native-navigate", JSONObject().put("path", path))
+    }
+
+    private fun handleColdStartNavigation(path: String): Boolean {
+        if (path == "@back") {
+            pages.show("library", JSONObject())
+            return true
+        }
+        val base = path.substringBefore('?')
+        val queryStr = path.substringAfter('?', "")
+        fun queryParam(key: String): String {
+            if (queryStr.isEmpty()) return ""
+            for (pair in queryStr.split('&')) {
+                val k = pair.substringBefore('=')
+                if (k == key) return android.net.Uri.decode(pair.substringAfter('=', ""))
+            }
+            return ""
+        }
+        // Only routes backed purely by native storage render before WebView ready;
+        // /book/..., /stats, /settings, and /read/... queue in pendingWebNavigation.
+        return when (base) {
+            "/library" -> {
+                pages.show("library", JSONObject())
+                true
+            }
+            "/reading" -> {
+                pages.show("reading", JSONObject())
+                true
+            }
+            "/notes" -> {
+                val params = JSONObject()
+                val bookId = queryParam("bookId")
+                if (bookId.isNotEmpty()) params.put("bookId", bookId)
+                pages.show("annotations", params)
+                true
+            }
+            "/manual" -> {
+                pages.show("manual", JSONObject())
+                true
+            }
+            else -> false
+        }
     }
 
     fun navigateBlocked(payload: JSONObject): JSONObject {
@@ -187,7 +257,7 @@ internal class NativeManagementHost(
             if (closed || !ready || action !in registered ||
                 webView() == null
             ) {
-                reply(null, "native_actions_unavailable")
+                reply(null, if (!ready && !closed) "native_pages_not_ready" else "native_actions_unavailable")
                 return@runOnUiThread
             }
             val key =
@@ -273,6 +343,8 @@ internal class NativeManagementHost(
         if (closed) return
         closed = true
         ready = false
+        coldStarted = false
+        pendingWebNavigation = null
         pages.dispose()
         dispatcher.close()
         pending.values.forEach {

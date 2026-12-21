@@ -87,8 +87,26 @@ watch(() => [props.pageNumber, props.sourceText] as const, () => {
     error.value = ''
   }
 })
+let lastFocusedBeforeOpen: HTMLElement | null = null
+function onAssistantWindowKeydown(e: KeyboardEvent) {
+  if (!props.open || e.key !== 'Escape') return
+  e.preventDefault()
+  e.stopPropagation()
+  close()
+}
 watch(() => props.open, async open => {
-  if (!open) { stopReply(); return }
+  if (!open) {
+    window.removeEventListener('keydown', onAssistantWindowKeydown, true)
+    stopReply()
+    const prev = lastFocusedBeforeOpen
+    lastFocusedBeforeOpen = null
+    if (prev && typeof prev.focus === 'function' && prev.isConnected) {
+      prev.focus({ preventScroll: true })
+    }
+    return
+  }
+  lastFocusedBeforeOpen = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  window.addEventListener('keydown', onAssistantWindowKeydown, true)
   if (!messages.value.length) {
     contextText.value = props.sourceText.slice(0, PDF_AI_CONTEXT_LIMIT)
     syncedPage.value = props.pageNumber
@@ -100,7 +118,10 @@ watch(contextText, () => {
   // Prior answers must not be silently reused against an edited excerpt.
   if (!streaming.value) messages.value = []
 })
-onBeforeUnmount(stopReply)
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onAssistantWindowKeydown, true)
+  stopReply()
+})
 
 async function send() {
   if (streaming.value || props.sourceLoading || !props.open) return
@@ -230,7 +251,7 @@ async function send() {
 </template>
 
 <style scoped>
-.pdf-reading-assistant { position: fixed; z-index: 1000; inset: max(12px, env(safe-area-inset-top)) 12px auto auto; box-sizing: border-box; width: min(440px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; overscroll-behavior: contain; padding: 16px; border: 2px solid var(--border-strong); background: var(--bg); color: var(--text); box-shadow: none; }
+.pdf-reading-assistant { position: fixed; z-index: 1000; inset: max(12px, var(--lr-safe-top, env(safe-area-inset-top))) 12px auto auto; box-sizing: border-box; width: min(440px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; overscroll-behavior: contain; padding: 16px; border: 2px solid var(--border-strong); background: var(--bg); color: var(--text); box-shadow: none; }
 .pdf-reading-assistant.docked { position: static; width: 100%; height: 100%; max-height: none; display: flex; flex-direction: column; overflow: hidden; padding: 14px 16px; border-width: 0 0 0 1px; border-color: var(--border-strong); box-shadow: none; }
 :global(.pagewise-eink) .pdf-reading-assistant { box-shadow: none; border-radius: 0; border-color: var(--border-strong); color: var(--text); }
 :global(.pagewise-eink) .pdf-ai-message,
@@ -255,7 +276,7 @@ async function send() {
 .pdf-ai-message small, .pdf-ai-error { font-weight: 600; }
 .pdf-ai-error { border-inline-start: 3px solid currentColor; padding-inline-start: 8px; }
 .pdf-reading-assistant button { min-block-size: 48px; }
-.pdf-ai-context-bar, .pdf-ai-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.pdf-ai-context-bar, .pdf-ai-chips { display: flex; flex-wrap: wrap; gap: var(--eink-hit-gap-min, 8px); margin: 8px 0; }
 .pdf-ai-msg-actions { margin-top: 6px; }
 .pdf-ai-md { margin: 6px 0; font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; }
 .pdf-ai-md :deep(p) { margin: 0 0 8px; }
@@ -265,7 +286,7 @@ async function send() {
 .pdf-ai-md :deep(pre) { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border); overflow-x: auto; white-space: pre-wrap; font-size: 13px; }
 .pdf-ai-md :deep(code) { font-family: monospace; font-size: 0.92em; padding: 1px 4px; border: 1px solid var(--border); }
 .pdf-ai-md :deep(pre code) { padding: 0; border: 0; }
-.pdf-ai-md :deep(h1), .pdf-ai-md :deep(h2), .pdf-ai-md :deep(h3), .pdf-ai-md :deep(h4) { margin: 8px 0 4px; font-size: 15px; font-weight: 700; }
+.pdf-ai-md :deep(h1), .pdf-ai-md :deep(h2), .pdf-ai-md :deep(h3), .pdf-ai-md :deep(h4) { margin: 8px 0 4px; font-size: 15px; font-weight: 600; }
 .pdf-ai-md :deep(table) { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 13px; }
 .pdf-ai-md :deep(th), .pdf-ai-md :deep(td) { border: 1px solid var(--border); padding: 4px 6px; text-align: left; }
 .pdf-reading-assistant :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

@@ -615,9 +615,31 @@ internal class NativePagesController(
         }
     }
 
+    private var cachedLibraryDir: java.io.File? = null
+
+    private fun libraryRootDir(): java.io.File {
+        cachedLibraryDir?.let { return it }
+        val rootPref =
+            activity
+                .getSharedPreferences("pagewise-native-state-location", Activity.MODE_PRIVATE)
+                .getString("root", null)
+                .orEmpty()
+        return (if (rootPref.isEmpty()) activity.dataDir else java.io.File(rootPref)).also {
+            cachedLibraryDir = it
+        }
+    }
+
+    private fun resolveCoverPathFast(id: String): String {
+        val safeId =
+            id.isNotEmpty() && id != "." && id != ".." &&
+                !id.contains('/') && !id.contains('\\') && !id.contains('\u0000')
+        return if (safeId) java.io.File(libraryRootDir(), "covers/$id.jpg").path else ""
+    }
+
     private fun call(
         name: String,
         payload: JSONObject = JSONObject(),
+        onError: ((String) -> Unit)? = null,
         success: (JSONObject) -> Unit,
     ) {
         val epoch = generation
@@ -625,15 +647,20 @@ internal class NativePagesController(
             activity.runOnUiThread {
                 if (!disposed && mounted && epoch == generation && overlay.visibility == View.VISIBLE) {
                     if (error != null || result == null) {
-                        showError(error ?: "invalid_response")
+                        val code = error ?: "invalid_response"
+                        onError?.invoke(code)
+                        showError(code)
                     } else {
                         try {
                             success(result)
                         } catch (_: org.json.JSONException) {
+                            onError?.invoke("invalid_response")
                             showError("invalid_response")
                         }
                     }
                     overlay.post { if (!disposed) repaint() }
+                } else {
+                    onError?.invoke(error ?: "cancelled")
                 }
             }
         }
@@ -757,8 +784,8 @@ internal class NativePagesController(
         foreground = if (dark) Color.WHITE else Color.BLACK
         background =
             when {
-                dark && eink -> 0xFF111111.toInt()
-                dark -> Color.BLACK
+                dark && eink -> 0xFF181818.toInt()
+                dark -> 0xFF181818.toInt()
                 else -> Color.WHITE
             }
     }
@@ -954,6 +981,8 @@ internal class NativePagesController(
     fun dispose() {
         if (disposed) return
         disposed = true
+        exportBusy = false
+        NativeUi.onDialogDismissRepaint = {}
         exportExecutor.shutdownNow()
         introductionEditor?.dispose()
         hide(force = true)
@@ -1548,13 +1577,7 @@ internal class NativePagesController(
                     scroll.scrollTo(0, 0)
                 },
                 resolveCoverPath = { id ->
-                    val rootPref =
-                        activity
-                            .getSharedPreferences("pagewise-native-state-location", Activity.MODE_PRIVATE)
-                            .getString("root", null)
-                            .orEmpty()
-                    val libraryDir = if (rootPref.isEmpty()) activity.dataDir else java.io.File(rootPref)
-                    java.io.File(libraryDir, "covers/$id.jpg").path
+                    resolveCoverPathFast(id)
                 },
                 openBookNotes = { book ->
                     navigate("/notes?bookId=${Uri.encode(book.getString("id"))}")
@@ -1611,18 +1634,18 @@ internal class NativePagesController(
         val cardBg =
             android.graphics.drawable.StateListDrawable().apply {
                 addState(
+                    intArrayOf(android.R.attr.state_pressed),
+                    NativeUi.shape(activity, this@NativePagesController.background, false).apply {
+                        setColor(NativeUi.mutedSurface(this@NativePagesController.background))
+                    },
+                )
+                addState(
                     intArrayOf(android.R.attr.state_focused),
                     NativeUi.shape(activity, this@NativePagesController.background).apply { setStroke(dp(2), foreground) },
                 )
                 addState(
                     intArrayOf(android.R.attr.state_selected),
                     NativeUi.shape(activity, this@NativePagesController.background).apply { setStroke(dp(2), foreground) },
-                )
-                addState(
-                    intArrayOf(android.R.attr.state_pressed),
-                    NativeUi.shape(activity, this@NativePagesController.background, false).apply {
-                        setColor(NativeUi.mutedSurface(this@NativePagesController.background))
-                    },
                 )
                 addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             }
@@ -1639,17 +1662,16 @@ internal class NativePagesController(
                 background = NativeUi.hairlineShape(activity, this@NativePagesController.background, true)
                 clipToOutline = true
             }
-        coverBox.addView(
+        val fallbackTitle =
             text(book.optString("title"), 12f, true).apply {
                 gravity = Gravity.CENTER
                 setPadding(dp(8), dp(10), dp(8), dp(10))
                 maxLines = 4
-            },
-            FrameLayout.LayoutParams(-1, -1),
-        )
+            }
+        coverBox.addView(fallbackTitle, FrameLayout.LayoutParams(-1, -1))
         val cover = ImageView(activity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         coverBox.addView(cover, FrameLayout.LayoutParams(-1, -1))
-        loadCover(cover, book.optString("coverPath"))
+        loadCover(cover, book.optString("coverPath"), fallbackTitle)
         val selectionMark =
             if (libraryState.manage) {
                 text(if (card.isSelected) "✓" else "□", 20f, true).apply {
@@ -1665,21 +1687,26 @@ internal class NativePagesController(
         var downTime = 0L
         val maxSlop = android.view.ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
         val longPressTimeout = android.view.ViewConfiguration.getLongPressTimeout().toLong()
-        coverBox.setOnTouchListener { _, ev ->
+        coverBox.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
                     downX = ev.x
                     downY = ev.y
                     downTime = ev.eventTime
                     card.isPressed = true
+                    true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
                     val dx = kotlin.math.abs(ev.x - downX)
                     val dy = kotlin.math.abs(ev.y - downY)
-                    if (dx > maxSlop || dy > maxSlop) card.isPressed = false
+                    if (dx > maxSlop || dy > maxSlop) {
+                        card.isPressed = false
+                    }
+                    true
                 }
                 android.view.MotionEvent.ACTION_CANCEL -> {
                     card.isPressed = false
+                    false
                 }
                 android.view.MotionEvent.ACTION_UP -> {
                     val wasPressed = card.isPressed
@@ -1687,7 +1714,7 @@ internal class NativePagesController(
                     val dt = ev.eventTime - downTime
                     val dx = kotlin.math.abs(ev.x - downX)
                     val dy = kotlin.math.abs(ev.y - downY)
-                    if (wasPressed && dx <= maxSlop && dy <= maxSlop) {
+                    if (wasPressed && dx < maxSlop && dy < maxSlop) {
                         if (dt >= longPressTimeout) {
                             bookMenu(book, read, details)
                         } else if (libraryState.manage) {
@@ -1695,10 +1722,14 @@ internal class NativePagesController(
                         } else {
                             bookPrimary(book) { if (read != null) read() else openReader(book) }
                         }
+                        v.performClick()
+                        true
+                    } else {
+                        false
                     }
                 }
+                else -> false
             }
-            true
         }
         card.addView(coverBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(196)).apply { bottomMargin = dp(8) })
         val hasProgress = !book.isNull("progress") && book.optDouble("progress").isFinite()
@@ -2007,11 +2038,13 @@ internal class NativePagesController(
     private fun loadCover(
         view: ImageView,
         path: String,
+        fallback: View? = null,
     ) {
         if (path.isEmpty()) return
         val cached = NativeUi.cachedCoverBitmap(path)
         if (cached != null) {
             view.setImageBitmap(cached)
+            fallback?.visibility = View.GONE
             return
         }
         val epoch = generation
@@ -2019,15 +2052,12 @@ internal class NativePagesController(
             images.execute {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(path, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@execute
                 val options =
                     BitmapFactory.Options().apply {
                         inPreferredConfig = Bitmap.Config.RGB_565
                         var sample = 1
-                        while (bounds.outWidth /
-                            sample >
-                            420 ||
-                            bounds.outHeight / sample > 420
-                        ) {
+                        while (bounds.outWidth / sample > 420 || bounds.outHeight / sample > 420) {
                             sample *= 2
                         }
                         inSampleSize = sample
@@ -2035,10 +2065,9 @@ internal class NativePagesController(
                 val bitmap = BitmapFactory.decodeFile(path, options) ?: return@execute
                 NativeUi.putCachedCoverBitmap(path, bitmap)
                 activity.runOnUiThread {
-                    if (!disposed && epoch == generation &&
-                        view.isAttachedToWindow
-                    ) {
+                    if (!disposed && epoch == generation && view.isAttachedToWindow) {
                         view.setImageBitmap(bitmap)
+                        fallback?.visibility = View.GONE
                     }
                 }
             }
@@ -2883,24 +2912,52 @@ internal class NativePagesController(
                                 ),
                             )
                         }
+                        val tocItems = ArrayList<NativeRecyclerItem>(entries.length())
                         for (i in 0 until entries.length()) {
                             val entry = entries.getJSONObject(i)
+                            val title = entry.getString("title")
+                            val depth = entry.getInt("depth")
                             val entryLoc = entry.optString("href").ifBlank { entry.optString("cfi") }
-                            form.addView(
-                                text(entry.getString("title")).apply {
-                                    minimumHeight = dp(48)
-                                    gravity = Gravity.CENTER_VERTICAL
-                                    setPadding(dp(minOf(entry.getInt("depth"), 8) * 14 + 4), dp(8), dp(4), dp(8))
-                                    isClickable = true
-                                    isFocusable = true
-                                    setOnClickListener {
-                                        call("library.book", JSONObject().put("id", bookId)) {
-                                            openReader(it.getJSONObject("book"), entryLoc)
-                                        }
-                                    }
-                                },
+                            tocItems.add(
+                                NativeRecyclerItem(
+                                    id = "toc:$offset:$i:$entryLoc",
+                                    viewType = 0,
+                                    fingerprint = "$depth|$title|$entryLoc",
+                                    payload = entry,
+                                ),
                             )
-                            form.addView(line())
+                        }
+                        if (tocItems.isNotEmpty()) {
+                            val tocAdapter =
+                                NativeRecyclerAdapter(
+                                    createItemView = { _, _ -> column() },
+                                    bindItemView = { holder, item ->
+                                        val rowHost = holder.contentView as LinearLayout
+                                        rowHost.removeAllViews()
+                                        val entry = item.payload as JSONObject
+                                        val entryLoc = entry.optString("href").ifBlank { entry.optString("cfi") }
+                                        rowHost.addView(
+                                            text(entry.getString("title")).apply {
+                                                minimumHeight = dp(48)
+                                                gravity = Gravity.CENTER_VERTICAL
+                                                setPadding(dp(minOf(entry.getInt("depth"), 8) * 14 + 4), dp(8), dp(4), dp(8))
+                                                isClickable = true
+                                                isFocusable = true
+                                                setOnClickListener {
+                                                    call("library.book", JSONObject().put("id", bookId)) {
+                                                        openReader(it.getJSONObject("book"), entryLoc)
+                                                    }
+                                                }
+                                            },
+                                        )
+                                        rowHost.addView(line())
+                                    },
+                                )
+                            form.addView(
+                                NativeRecyclerList.createList(activity, tocAdapter),
+                                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                            )
+                            tocAdapter.submitList(tocItems)
                         }
                         val pager = LinearLayout(activity).apply { setPadding(0, dp(8), 0, 0) }
                         pager.addView(
@@ -3041,7 +3098,14 @@ internal class NativePagesController(
                     .put("limit", 100)
             if (noteColorFilter.isNotEmpty()) payload.put("color", noteColorFilter)
             if (bookId.isNotEmpty()) payload.put("bookId", bookId)
-            call("library.annotations", payload) { response ->
+            call(
+                "library.annotations",
+                payload,
+                onError = {
+                    exportBusy = false
+                    progressView?.text = ""
+                },
+            ) { response ->
                 if (generation != epoch) {
                     exportBusy = false
                     return@call
@@ -3912,9 +3976,16 @@ internal class NativePagesController(
                 notesHost.addView(empty)
                 notesHost.addView(NativeUi.colophonTailpiece(activity, "ANNOTATIONS LEDGER · NO DATA", background))
             }
-            val batchContainer = column()
+            val recyclerItems = ArrayList<NativeRecyclerItem>()
             if (bookId.isNotEmpty() || noteViewMode == "timeline") {
-                for (i in 0 until items.length()) noteRow(items.getJSONObject(i), batchContainer)
+                for (i in 0 until items.length()) {
+                    val note = items.getJSONObject(i)
+                    val noteId = note.optString("id", "note:$i")
+                    val fp =
+                        "${note.optString("text")}|${note.optString("note")}|" +
+                            "${note.optString("color")}|${note.optString("kind")}|${note.optLong("createdAt")}"
+                    recyclerItems.add(NativeRecyclerItem(noteId, 1, fp, note))
+                }
             } else {
                 val groups = linkedMapOf<String, MutableList<JSONObject>>()
                 for (i in 0 until items.length()) {
@@ -3923,121 +3994,154 @@ internal class NativePagesController(
                 }
                 for ((id, records) in groups) {
                     if (id.isEmpty()) {
-                        records.forEach { noteRow(it, batchContainer) }
+                        records.forEachIndexed { idx, note ->
+                            val noteId = note.optString("id", "ungrouped:$idx")
+                            val fp =
+                                "${note.optString("text")}|${note.optString("note")}|" +
+                                    "${note.optString("color")}|${note.optLong("createdAt")}"
+                            recyclerItems.add(NativeRecyclerItem(noteId, 1, fp, note))
+                        }
                         continue
                     }
-                    val card =
-                        column().apply {
-                            background = NativeUi.bookRowBackground(activity, this@NativePagesController.background, false)
-                            setPadding(dp(2), dp(16), dp(2), dp(14))
-                            layoutParams = LinearLayout.LayoutParams(-1, -2)
-                        }
-                    val highlightCount = records.count { it.optString("kind") != "bookmark" }
-                    val thoughtCount = records.count { !it.isNull("note") && it.optString("note").isNotEmpty() }
-                    val bookmarkCount = records.count { it.optString("kind") == "bookmark" }
-                    val statParts = mutableListOf<String>()
-                    if (highlightCount > 0) statParts.add("$highlightCount " + label("标注"))
-                    if (thoughtCount > 0) statParts.add("$thoughtCount " + label("想法"))
-                    if (bookmarkCount > 0) statParts.add("$bookmarkCount " + label("书签"))
-
-                    val header =
-                        LinearLayout(activity).apply {
-                            orientation = LinearLayout.HORIZONTAL
-                            gravity = Gravity.CENTER_VERTICAL
-                            setPadding(0, 0, 0, dp(4))
-                        }
-                    header.addView(
-                        text(records[0].optString("bookTitle", label("已移除的书籍")), 18f, true).apply {
-                            setTypeface(Typeface.SERIF, Typeface.BOLD)
-                            setPadding(0, 0, dp(8), 0)
-                        },
-                        LinearLayout.LayoutParams(0, -2, 1f),
-                    )
-                    if (statParts.isNotEmpty()) {
-                        header.addView(
-                            text(statParts.joinToString(" · "), 12f).apply {
-                                typeface = NativeUi.monoTypeface(false)
-                                fontFeatureSettings = "tnum"
-                                setTextColor(NativeUi.secondary(this@NativePagesController.background))
-                                setPadding(0, 0, 0, 0)
-                            },
-                        )
-                    }
-                    card.addView(header)
-
-                    records.take(2).forEach { preview ->
-                        val previewQuote =
-                            preview.optString("text").takeIf { it.isNotBlank() && it != "null" }
-                                ?: preview.optString("note").takeIf { !preview.isNull("note") && it.isNotBlank() && it != "null" }
-                        if (previewQuote != null) {
-                            val quoteBox =
-                                LinearLayout(activity).apply {
-                                    orientation = LinearLayout.HORIZONTAL
-                                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
-                                }
-                            quoteBox.addView(
-                                View(activity).apply { setBackgroundColor(this@NativePagesController.foreground) },
-                                LinearLayout.LayoutParams(dp(3), -1),
-                            )
-                            quoteBox.addView(
-                                text("“$previewQuote”", 15.5f).apply {
-                                    maxLines = 3
-                                    ellipsize = TextUtils.TruncateAt.END
-                                    setTypeface(Typeface.SERIF, Typeface.NORMAL)
-                                    setLineSpacing(dp(3).toFloat(), 1.32f)
-                                    setPadding(dp(14), dp(2), dp(4), dp(2))
-                                },
-                                LinearLayout.LayoutParams(0, -2, 1f),
-                            )
-                            card.addView(quoteBox)
-                        }
-                    }
-                    val open = { navigate("/notes?bookId=${Uri.encode(id)}") }
-                    val latestJumpNote = records.firstOrNull { !it.optBoolean("sourceMissing") && (it.optString("readerJumpUrl").isNotEmpty() || it.optString("cfi").isNotEmpty()) }
-                    val footer =
-                        LinearLayout(activity).apply {
-                            orientation = LinearLayout.HORIZONTAL
-                            gravity = Gravity.CENTER_VERTICAL
-                            setPadding(0, dp(8), 0, 0)
-                        }
-                    footer.addView(
-                        text(dateTime(records.maxOf { it.optLong("createdAt") }), 12f).apply {
-                            typeface = NativeUi.monoTypeface(false)
-                            fontFeatureSettings = "tnum"
-                            setTextColor(NativeUi.secondary(this@NativePagesController.background))
-                            setPadding(0, 0, 0, 0)
-                        },
-                        LinearLayout.LayoutParams(0, -2, 1f),
-                    )
-                    if (latestJumpNote != null) {
-                        footer.addView(
-                            noteTextAction(label("原文")) {
-                                if (latestJumpNote.optString("readerJumpUrl").isNotEmpty()) {
-                                    navigate(latestJumpNote.getString("readerJumpUrl"))
-                                } else {
-                                    call(
-                                        "library.book",
-                                        JSONObject().put("id", latestJumpNote.getString("bookId")),
-                                    ) {
-                                        if (!disposed && owner == generation) {
-                                            openReader(it.getJSONObject("book"), latestJumpNote.optString("cfi"))
-                                        }
-                                    }
-                                }
-                            },
-                        )
-                    }
-                    footer.addView(
-                        noteTextAction(label("全部记录") + " ›", bold = true, onClick = open),
-                    )
-                    card.addView(footer)
-                    card.isFocusable = true
-                    card.contentDescription = records[0].optString("bookTitle") + ", " + label("全部记录")
-                    card.setOnClickListener { open() }
-                    batchContainer.addView(card)
+                    val latestAt = records.maxOf { it.optLong("createdAt") }
+                    val fp = "${records.size}|$latestAt|${records[0].optString("bookTitle")}"
+                    recyclerItems.add(NativeRecyclerItem("group:$id", 0, fp, id to records))
                 }
             }
-            if (batchContainer.childCount > 0) notesHost.addView(batchContainer)
+            if (recyclerItems.isNotEmpty()) {
+                val notesAdapter =
+                    NativeRecyclerAdapter(
+                        createItemView = { _, _ -> column() },
+                        bindItemView = { holder, item ->
+                            val slot = holder.contentView as LinearLayout
+                            slot.removeAllViews()
+                            if (item.viewType == 1) {
+                                noteRow(item.payload as JSONObject, slot)
+                            } else {
+                                @Suppress("UNCHECKED_CAST")
+                                val (id, records) = item.payload as Pair<String, List<JSONObject>>
+                                val card =
+                                    column().apply {
+                                        background = NativeUi.bookRowBackground(activity, this@NativePagesController.background, false)
+                                        setPadding(dp(2), dp(16), dp(2), dp(14))
+                                        layoutParams = LinearLayout.LayoutParams(-1, -2)
+                                    }
+                                val highlightCount = records.count { it.optString("kind") != "bookmark" }
+                                val thoughtCount = records.count { !it.isNull("note") && it.optString("note").isNotEmpty() }
+                                val bookmarkCount = records.count { it.optString("kind") == "bookmark" }
+                                val statParts = mutableListOf<String>()
+                                if (highlightCount > 0) statParts.add("$highlightCount " + label("标注"))
+                                if (thoughtCount > 0) statParts.add("$thoughtCount " + label("想法"))
+                                if (bookmarkCount > 0) statParts.add("$bookmarkCount " + label("书签"))
+
+                                val header =
+                                    LinearLayout(activity).apply {
+                                        orientation = LinearLayout.HORIZONTAL
+                                        gravity = Gravity.CENTER_VERTICAL
+                                        setPadding(0, 0, 0, dp(4))
+                                    }
+                                header.addView(
+                                    text(records[0].optString("bookTitle", label("已移除的书籍")), 18f, true).apply {
+                                        setTypeface(Typeface.SERIF, Typeface.BOLD)
+                                        setPadding(0, 0, dp(8), 0)
+                                    },
+                                    LinearLayout.LayoutParams(0, -2, 1f),
+                                )
+                                if (statParts.isNotEmpty()) {
+                                    header.addView(
+                                        text(statParts.joinToString(" · "), 12f).apply {
+                                            typeface = NativeUi.monoTypeface(false)
+                                            fontFeatureSettings = "tnum"
+                                            setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                                            setPadding(0, 0, 0, 0)
+                                        },
+                                    )
+                                }
+                                card.addView(header)
+
+                                records.take(2).forEach { preview ->
+                                    val previewQuote =
+                                        preview.optString("text").takeIf { it.isNotBlank() && it != "null" }
+                                            ?: preview.optString("note").takeIf { !preview.isNull("note") && it.isNotBlank() && it != "null" }
+                                    if (previewQuote != null) {
+                                        val quoteBox =
+                                            LinearLayout(activity).apply {
+                                                orientation = LinearLayout.HORIZONTAL
+                                                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+                                            }
+                                        quoteBox.addView(
+                                            View(activity).apply { setBackgroundColor(this@NativePagesController.foreground) },
+                                            LinearLayout.LayoutParams(dp(3), -1),
+                                        )
+                                        quoteBox.addView(
+                                            text("“$previewQuote”", 15.5f).apply {
+                                                maxLines = 3
+                                                ellipsize = TextUtils.TruncateAt.END
+                                                setTypeface(Typeface.SERIF, Typeface.NORMAL)
+                                                setLineSpacing(dp(3).toFloat(), 1.32f)
+                                                setPadding(dp(14), dp(2), dp(4), dp(2))
+                                            },
+                                            LinearLayout.LayoutParams(0, -2, 1f),
+                                        )
+                                        card.addView(quoteBox)
+                                    }
+                                }
+                                val open = { navigate("/notes?bookId=${Uri.encode(id)}") }
+                                val latestJumpNote =
+                                    records.firstOrNull {
+                                        !it.optBoolean("sourceMissing") &&
+                                            (it.optString("readerJumpUrl").isNotEmpty() || it.optString("cfi").isNotEmpty())
+                                    }
+                                val footer =
+                                    LinearLayout(activity).apply {
+                                        orientation = LinearLayout.HORIZONTAL
+                                        gravity = Gravity.CENTER_VERTICAL
+                                        setPadding(0, dp(8), 0, 0)
+                                    }
+                                footer.addView(
+                                    text(dateTime(records.maxOf { it.optLong("createdAt") }), 12f).apply {
+                                        typeface = NativeUi.monoTypeface(false)
+                                        fontFeatureSettings = "tnum"
+                                        setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                                        setPadding(0, 0, 0, 0)
+                                    },
+                                    LinearLayout.LayoutParams(0, -2, 1f),
+                                )
+                                if (latestJumpNote != null) {
+                                    footer.addView(
+                                        noteTextAction(label("原文")) {
+                                            if (latestJumpNote.optString("readerJumpUrl").isNotEmpty()) {
+                                                navigate(latestJumpNote.getString("readerJumpUrl"))
+                                            } else {
+                                                call(
+                                                    "library.book",
+                                                    JSONObject().put("id", latestJumpNote.getString("bookId")),
+                                                ) {
+                                                    if (!disposed && owner == generation) {
+                                                        openReader(it.getJSONObject("book"), latestJumpNote.optString("cfi"))
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                                footer.addView(
+                                    noteTextAction(label("全部记录") + " ›", bold = true, onClick = open),
+                                )
+                                card.addView(footer)
+                                card.isFocusable = true
+                                card.contentDescription = records[0].optString("bookTitle") + ", " + label("全部记录")
+                                card.setOnClickListener { open() }
+                                slot.addView(card)
+                            }
+                        },
+                    )
+                notesHost.addView(
+                    NativeRecyclerList.createList(activity, notesAdapter),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                )
+                notesAdapter.submitList(recyclerItems)
+            }
             if (totalRecords > PAGE_SIZE || offset > 0) pageControls(totalRecords, items.length(), target = notesHost)
         }
     }
@@ -4576,7 +4680,7 @@ internal class NativePagesController(
                 setTextColor(NativeUi.secondary(this@NativePagesController.background))
             },
         )
-        val aboutActions = NativeActionFlow(activity).apply { setPadding(0, dp(6), 0, 8) }
+        val aboutActions = NativeActionFlow(activity).apply { setPadding(0, dp(6), 0, dp(8)) }
         aboutActions.addView(NativeUi.outlinedActionButton(activity, label("使用手册"), foreground, background) { navigate("/manual") })
         about.addView(aboutActions)
         about.addView(NativeUi.colophonTailpiece(activity, "PAGEWISE · LOCAL-FIRST E-INK READER", background))
@@ -4780,14 +4884,15 @@ internal class NativePagesController(
         }
     }
 
-    private fun day(calendar: Calendar) = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(calendar.time)
+    private val dayFormatter = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT) }
+    private val dateTimeFormatter = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+
+    private fun day(calendar: Calendar) = dayFormatter.get()!!.format(calendar.time)
 
     private fun dateTime(ms: Long) =
-        if (ms <=
-            0
-        ) {
+        if (ms <= 0) {
             ""
         } else {
-            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(java.util.Date(ms))
+            dateTimeFormatter.get()!!.format(java.util.Date(ms))
         }
 }

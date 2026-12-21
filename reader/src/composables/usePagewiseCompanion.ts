@@ -67,6 +67,7 @@ import { selectKeys, selectTerms, type Density, type KeyItem, type TermItem } fr
 import type { ChunkRecord } from '../services/PagewiseCompanion/cache'
 import { getCompanionCache } from '../services/PagewiseCompanion/cache'
 import { applyCompanionAction, normalizeLevel, smartOnFor, type CompanionAction, type CompanionLevel, type CompanionSwitchState } from '../services/PagewiseCompanion/level'
+import { EinkStreamAggregator } from '../services/einkStreamAggregator'
 
 export interface CompanionMeta {
   title?: string
@@ -429,11 +430,28 @@ export function usePagewiseCompanion(opts: UsePagewiseCompanionOptions) {
       // 中文书在中文界面下「翻译」= 译成英文; 其他情况译成界面语言
       const bookLang = s?.model.lang || meta.language || ''
       const target: 'zh' | 'en' = lang === 'zh' && /^zh/i.test(bookLang) ? 'en' : lang
-      await streamPagewiseCompanion({ mode: 'translate', lang: target, bookLang, book: { title: meta.title, author: meta.author }, text: `[1.1] ${sentence}` }, ch, raw => {
-        if (!ownsCard() || raw.t !== 'tr') return
-        if (!['1.1', '[1.1]'].includes(String(raw.s)) || text || typeof raw.text !== 'string' || !raw.text.trim()) throw new Error('Invalid translation reference or duplicate output')
-        text = raw.text.trim()
-      }, request.controller.signal)
+      const agg = new EinkStreamAggregator({
+        einkEnabled: !!settings.readingMode.eink.enabled,
+        maxBatchChars: 36,
+        minSentenceChars: 18,
+        maxWaitMs: 650,
+        mode: 'a2',
+        signal: request.controller.signal,
+        onFlush: chunk => {
+          if (ownsCard()) text = chunk
+        },
+      })
+      try {
+        await streamPagewiseCompanion({ mode: 'translate', lang: target, bookLang, book: { title: meta.title, author: meta.author }, text: `[1.1] ${sentence}` }, ch, raw => {
+          if (!ownsCard() || raw.t !== 'tr') return
+          if (!['1.1', '[1.1]'].includes(String(raw.s)) || text || typeof raw.text !== 'string' || !raw.text.trim()) throw new Error('Invalid translation reference or duplicate output')
+          agg.push(raw.text.trim())
+        }, request.controller.signal)
+        agg.complete()
+      } catch (streamErr) {
+        agg.abort()
+        throw streamErr
+      }
     } catch (error) { failed = true; failure = error }
     if (!ownsCard()) return
     translationRequest = null

@@ -456,7 +456,29 @@ export class TauriStorage implements LibraryStorage {
     const result = await this.db.execute(
       `UPDATE books SET ${sets.join(', ')} WHERE id = $${values.length}${hasTags ? ' AND classification IS NULL' : ''}`, values)
     if (result.rowsAffected === 0) throw new Error('Book not found')
-    this.booksCache = null
+    const canPatchCache = this.booksCache
+      && !hasTags
+      && !('sourceRef' in patch)
+      && !('readingStatus' in patch)
+      && !('pinnedAt' in patch)
+      && !('classification' in patch)
+      && !('kind' in patch)
+    if (canPatchCache && this.booksCache) {
+      const idx = this.booksCache.findIndex(b => b.id === id)
+      if (idx >= 0) {
+        const cur = this.booksCache[idx]
+        this.booksCache[idx] = {
+          ...cur,
+          ...patch,
+          tags: [...cur.tags],
+          sourceRef: cur.sourceRef ? { ...cur.sourceRef } : undefined,
+        }
+      } else {
+        this.booksCache = null
+      }
+    } else {
+      this.booksCache = null
+    }
     if (staleFile) {
       // 提交成功后才清理旧路径; 失败时最多留下一个未引用的副本, 不丢原文件。
       await this.fs.remove(staleFile.path, staleFile.opts).catch(() => { /* 旧文件残留不影响使用 */ })
@@ -470,10 +492,15 @@ export class TauriStorage implements LibraryStorage {
     const result = await this.db.execute(
       'UPDATE books SET reading_seconds = coalesce(reading_seconds, 0) + $1 WHERE id = $2', [delta, id])
     if (result.rowsAffected === 0) throw new Error('Book not found')
-    this.booksCache = null
     const rows = await this.db.select<Array<{ reading_seconds: number | null }>>(
       'SELECT reading_seconds FROM books WHERE id = $1', [id])
-    return Math.max(0, Math.round(rows[0]?.reading_seconds ?? 0))
+    const total = Math.max(0, Math.round(rows[0]?.reading_seconds ?? 0))
+    if (this.booksCache) {
+      const idx = this.booksCache.findIndex(b => b.id === id)
+      if (idx >= 0) this.booksCache[idx] = { ...this.booksCache[idx], readingSeconds: total }
+      else this.booksCache = null
+    }
+    return total
   }
 
   async updateBookClassifications(updates: readonly BookClassificationUpdate[], legacyUpdates: readonly LegacyBookTagsUpdate[] = []) {
@@ -523,8 +550,9 @@ export class TauriStorage implements LibraryStorage {
   }
 
   async getCoverUrl(id: string) {
-    const meta = await this.getBook(id)
-    if (!meta?.hasCover) return undefined
+    const cached = this.booksCache?.find(b => b.id === id)
+    const hasCover = cached ? cached.hasCover : (await this.getBook(id))?.hasCover
+    if (!hasCover) return undefined
     const [path, opts] = this.loc(this.coverPath(id))
     const bytes = await this.fs.readFile(path, opts)
     // Each caller owns this new URL; storage must not revoke a displayed cover.
@@ -804,8 +832,13 @@ export async function migrateLibraryTo(
       if (!entry.isFile) continue
       onProgress?.(`复制 ${dir} (${++done}/${entries.length})…`)
       const [srcFile, srcOpts] = srcLoc(`${dir}/${entry.name}`)
-      const bytes = await fs.readFile(srcFile, srcOpts)
-      await fs.writeFile(`${root}/${dir}/${entry.name}`, bytes)
+      const dstFile = `${root}/${dir}/${entry.name}`
+      if (typeof fs.copyFile === 'function' && !srcOpts) {
+        await fs.copyFile(srcFile, dstFile)
+      } else {
+        const bytes = await fs.readFile(srcFile, srcOpts)
+        await fs.writeFile(dstFile, bytes)
+      }
     }
   }
   onProgress?.('迁移完成')

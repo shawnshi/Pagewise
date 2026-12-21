@@ -22,7 +22,7 @@ export const READER_THEMES: Record<ReaderThemeName, ReaderThemeColors> = {
 /** 墨水屏 (docs/research/reading-modes-landscape.md §6.3): 纯黑白 21:1, 链接为黑色加下划线; 夜间配合为反色 */
 export const EINK_THEMES: { light: ReaderThemeColors; dark: ReaderThemeColors } = {
   light: { bg: '#ffffff', fg: '#000000', link: '#000000' },
-  dark: { bg: '#000000', fg: '#ffffff', link: '#ffffff' },
+  dark: { bg: '#181818', fg: '#eaeaea', link: '#eaeaea' },
 }
 
 /** 阅读模式对正文样式的附加影响 (useReadingModes().readerStyle), 由阅读器传给 getReaderCSS / resolveReaderColors */

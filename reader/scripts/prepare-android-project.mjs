@@ -79,7 +79,7 @@ export function prepareAndroidProject(base = root, { replace = renameSync, resto
   const kotlin = template.toString('utf8')
   if (!/^package io\.pagewise\.reader\s*\r?\n/.test(kotlin) || !/class MainActivity\s*:\s*TauriActivity\(\)/.test(kotlin) || /LightReadUpdater|UpdaterBridge|REQUEST_INSTALL_PACKAGES/.test(kotlin)) throw new Error('Invalid MainActivity template')
   const nativeFolderTemplates = readdirSync(join(base, 'src-tauri/android')).filter(name => name !== 'MainActivity.kt' && name.endsWith('.kt')).map(name => {
-    if (!['MonitoredFolderPlugin.kt', 'MonitoredFolderIo.kt', 'NativeFileJobs.kt', 'ExportPlugin.kt', 'SystemTtsPlugin.kt', 'NativeSpeechService.kt', 'ReaderWindowState.kt', 'OnyxSdkBridge.kt', 'NativeBookMetadata.kt', 'NativeMobiLocales.kt', 'NativePdfMetadata.kt', 'NativeImportDatabase.kt', 'CanonicalDatabase.kt', 'NativeSqlDatabase.kt', 'NativeBookImporter.kt', 'NativeStateStore.kt', 'NativeStatePlugin.kt', 'NativePagesController.kt', 'NativeManualRenderer.kt', 'NativeLibraryRepository.kt', 'NativeManagementDispatcher.kt', 'NativeManagementHost.kt', 'NativePagesPlugin.kt', 'NativeClassificationEditor.kt', 'NativeNoteEditor.kt', 'NativeSettingsPanel.kt', 'NativePageVisibility.kt', 'NativeStatsPanel.kt', 'NativeLibraryPanel.kt', 'NativeBookIntroductionEditor.kt', 'NativeBookRecommendationsPanel.kt', 'NativeStatsSettingsUi.kt', 'NativeUi.kt', 'NativeUiMetrics.kt'].includes(name)) throw new Error(`Unsupported Android template: ${name}`)
+    if (!['MonitoredFolderPlugin.kt', 'MonitoredFolderIo.kt', 'NativeFileJobs.kt', 'ExportPlugin.kt', 'SystemTtsPlugin.kt', 'NativeSpeechService.kt', 'ReaderWindowState.kt', 'OnyxSdkBridge.kt', 'NativeBookMetadata.kt', 'NativeMobiLocales.kt', 'NativePdfInfoParser.kt', 'NativePdfMetadata.kt', 'NativeImportDatabase.kt', 'CanonicalDatabase.kt', 'NativeSqlDatabase.kt', 'NativeBookImporter.kt', 'NativeStateStore.kt', 'NativeStatePlugin.kt', 'NativePagesController.kt', 'NativeManualRenderer.kt', 'NativeLibraryRepository.kt', 'NativeManagementDispatcher.kt', 'NativeManagementHost.kt', 'NativePagesPlugin.kt', 'NativeClassificationEditor.kt', 'NativeNoteEditor.kt', 'NativeSettingsPanel.kt', 'NativePageVisibility.kt', 'NativeStatsPanel.kt', 'NativeLibraryPanel.kt', 'NativeBookIntroductionEditor.kt', 'NativeBookRecommendationsPanel.kt', 'NativeRecyclerList.kt', 'NativeStatsSettingsUi.kt', 'NativeUi.kt', 'NativeUiMetrics.kt'].includes(name)) throw new Error(`Unsupported Android template: ${name}`)
 
 
 
@@ -92,8 +92,8 @@ export function prepareAndroidProject(base = root, { replace = renameSync, resto
       if (!/^package io\.pagewise\.reader\s*\r?\n/.test(source) || !/class MonitoredFolderIo\b/.test(source)) throw new Error('Invalid monitored-folder IO template')
     } else if (name === 'NativeFileJobs.kt') {
       if (!/^package io\.pagewise\.reader\s*\r?\n/.test(source) || !/class NativeFileJobService\b/.test(source)) throw new Error('Invalid native file service template')
-    } else if (['NativeUi.kt', 'NativeUiMetrics.kt'].includes(name)) {
-      const symbol = name === 'NativeUi.kt' ? 'object NativeUi' : 'fun nativeFlowRects'
+    } else if (['NativeUi.kt', 'NativeUiMetrics.kt', 'NativeRecyclerList.kt'].includes(name)) {
+      const symbol = name === 'NativeUi.kt' ? 'object NativeUi' : name === 'NativeRecyclerList.kt' ? 'object NativeRecyclerList' : 'fun nativeFlowRects'
       if (!/^package io\.pagewise\.reader\s*\r?\n/.test(source) || !source.includes(symbol)) throw new Error(`Invalid native layout template: ${name}`)
     } else if (['NativeStateStore.kt', 'NativeStatePlugin.kt', 'NativePagesController.kt', 'NativeManualRenderer.kt', 'NativeLibraryRepository.kt', 'NativeManagementDispatcher.kt', 'NativeManagementHost.kt', 'NativePagesPlugin.kt', 'NativeClassificationEditor.kt', 'NativeNoteEditor.kt', 'NativeSettingsPanel.kt', 'NativePageVisibility.kt', 'NativeStatsPanel.kt', 'NativeLibraryPanel.kt', 'NativeBookIntroductionEditor.kt', 'NativeBookRecommendationsPanel.kt', 'NativeStatsSettingsUi.kt'].includes(name)) {
 
@@ -102,7 +102,7 @@ export function prepareAndroidProject(base = root, { replace = renameSync, resto
 
       const symbol = name.replace(/\.kt$/, '')
       if (!/^package io\.pagewise\.reader\s*\r?\n/.test(source) || !source.includes(`class ${symbol}`) || (name.endsWith('Plugin.kt') && !/@TauriPlugin\b/.test(source))) throw new Error(`Invalid native state template: ${name}`)
-    } else if (['NativeBookMetadata.kt', 'NativeMobiLocales.kt', 'NativePdfMetadata.kt', 'NativeImportDatabase.kt', 'NativeBookImporter.kt', 'CanonicalDatabase.kt', 'NativeSqlDatabase.kt'].includes(name)) {
+    } else if (['NativeBookMetadata.kt', 'NativeMobiLocales.kt', 'NativePdfInfoParser.kt', 'NativePdfMetadata.kt', 'NativeImportDatabase.kt', 'NativeBookImporter.kt', 'CanonicalDatabase.kt', 'NativeSqlDatabase.kt'].includes(name)) {
       const symbol = name === 'NativeMobiLocales.kt' ? 'nativeMobiLocales' : name.replace(/\.kt$/, '')
       if (!/^package io\.pagewise\.reader\s*\r?\n/.test(source) || !source.includes(symbol)) throw new Error(`Invalid native import template: ${name}`)
     } else if (name === 'ExportPlugin.kt') {
@@ -214,7 +214,7 @@ export function prepareAndroidProject(base = root, { replace = renameSync, resto
     }
     const dependencyTemplate = regularFile(join(base, 'src-tauri/android/native-import.gradle.kts'))
     const dependencies = dependencyTemplate.toString('utf8')
-    if (!dependencies.includes('io.legere:pdfiumandroid:1.0.35') || !dependencies.includes('org.commonmark:commonmark:0.21.0')) throw new Error('Unexpected native import dependencies')
+    if (dependencies.includes('io.legere:pdfiumandroid') || !dependencies.includes('androidx.recyclerview:recyclerview:1.2.1') || !dependencies.includes('org.commonmark:commonmark:0.21.0')) throw new Error('Unexpected native import dependencies')
     const settingsPath = join(project, 'settings.gradle')
     let settings = regularFile(settingsPath).toString('utf8')
     if (!settings.includes("apply from: 'tauri.settings.gradle'")) throw new Error('Unsupported Tauri module settings')

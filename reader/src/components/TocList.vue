@@ -53,7 +53,7 @@ defineEmits<{
   width: 100%;
   text-align: left;
   border: none;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  border-bottom: 1px solid var(--border);
   border-inline-start: 3px solid transparent;
   background: none;
   padding: 10px 12px;

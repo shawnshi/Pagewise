@@ -7,7 +7,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
-import io.legere.pdfiumandroid.PdfiumCore
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.max
@@ -24,22 +23,19 @@ internal object NativePdfMetadata {
     ): NativeBibliography {
         checkpoint()
         if (!file.isFile || file.length() <= 0 || file.length() > 1024L * 1024 * 1024) throw NativeImportFailure("resource_limit")
-        val core = PdfiumCore(context.applicationContext)
+        val _unusedContext = context
+        checkpoint()
+        val (parsedTitle, parsedAuthor) =
+            NativePdfInfoParser.parseMetadata(
+                file,
+                name.substringBeforeLast('.', name),
+            )
+        // CreationDate is not a publication date; retain the existing metadata contract.
         val bibliography =
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-                core.newDocument(descriptor).use { document ->
-                    checkpoint()
-                    val meta = document.getDocumentMeta()
-                    // CreationDate is not a publication date; retain the existing metadata contract.
-                    NativeBibliography(
-                        meta.title
-                            .orEmpty()
-                            .trim()
-                            .ifEmpty { name.substringBeforeLast('.', name) },
-                        meta.author.orEmpty().trim(),
-                    )
-                }
-            }
+            NativeBibliography(
+                parsedTitle.trim().ifEmpty { name.substringBeforeLast('.', name) },
+                parsedAuthor.trim(),
+            )
         if (!wantCover) return bibliography
         val cover =
             try {

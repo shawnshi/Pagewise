@@ -21,7 +21,7 @@ function unregisterGeometryListener(fn: () => void) {
 </script>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { t } from '../i18n'
 import { onyxEpd } from '../services/onyxEpd'
 import { toast } from '../services/toast'
@@ -68,19 +68,25 @@ const containerRef = ref<HTMLElement | null>(null)
 const toolbarRef = ref<HTMLElement | null>(null)
 const tool = ref<OnyxBrushTool>(sharedBrushState.tool)
 const strokeWidth = ref(sharedBrushState.width)
-const strokes = ref<OnyxInkStroke[]>([])
+const strokes = shallowRef<OnyxInkStroke[]>([])
 const activePoints: OnyxTouchPointCss[] = []
 const hasActiveDraft = ref(false)
 const draftPathRef = ref<SVGPathElement | null>(null)
 const drawingPointerId = ref<number | null>(null)
-const undoStack = ref<OnyxInkStroke[][]>([])
-const redoStack = ref<OnyxInkStroke[][]>([])
+const undoStack = shallowRef<OnyxInkStroke[][]>([])
+const redoStack = shallowRef<OnyxInkStroke[][]>([])
 const confirmClear = ref(false)
-const erasingIds = ref<Set<string>>(new Set())
+const erasingIds = shallowRef<Set<string>>(new Set())
 const penDetected = ref(false)
 const barrelErasing = ref(false)
 const nativeScribbleActive = ref(false)
 const STROKE_WIDTH_PRESETS = [2, 3.5, 6] as const
+const MARKER_WIDTH_PRESETS = [8, 14, 22] as const
+const widthPresets = computed(() => tool.value === 'marker' ? MARKER_WIDTH_PRESETS : STROKE_WIDTH_PRESETS)
+let draftPathSegments: string[] = []
+let draftNormCount = 0
+let draftPrevNorm: { x: number; y: number } | null = null
+let draftRaf = 0
 const INK_DOCK_KEY = 'pw-ink-toolbar-dock'
 function readStoredInkDock(): 'top' | 'bottom' {
   try {
@@ -130,6 +136,17 @@ function scheduleRegalRepaint() {
 }
 
 function loadCurrentStrokes() {
+  drawingPointerId.value = null
+  activePoints.length = 0
+  barrelErasing.value = false
+  hasActiveDraft.value = false
+  resetDraftPath()
+  cachedGestureRect = null
+  erasingIds.value = new Set()
+  if (webFastModeActive) {
+    webFastModeActive = false
+    onyxEpd.exitFastModeNow()
+  }
   undoStack.value = []
   redoStack.value = []
   confirmClear.value = false
@@ -258,7 +275,7 @@ function commitPoints(rawPoints: OnyxTouchPointCss[], kind: 'stroke' | 'erase', 
       pushUndoSnapshot(strokes.value)
       strokes.value = remaining
       persistCurrentStrokes()
-      onyxEpd.repaint('regal')
+      scheduleRegalRepaint()
     }
     return
   }
@@ -268,13 +285,13 @@ function commitPoints(rawPoints: OnyxTouchPointCss[], kind: 'stroke' | 'erase', 
   const meanP = decimatedPoints.reduce((acc, p) => acc + p.p, 0) / decimatedPoints.length
   const effectiveWidth = Math.round(baseWidth * (0.65 + 0.7 * meanP) * 100) / 100
 
-  const nextStroke: OnyxInkStroke = {
+  const nextStroke: OnyxInkStroke = markRaw({
     id: `ink-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     tool: tool.value,
     width: effectiveWidth,
     points: decimatedPoints,
     createdAt: Date.now(),
-  }
+  })
   pushUndoSnapshot(strokes.value)
   strokes.value = [...strokes.value, nextStroke]
   persistCurrentStrokes()
@@ -340,25 +357,58 @@ function onSharedToolSync(event: Event) {
   if (typeof detail.width === 'number') strokeWidth.value = detail.width
 }
 
-function updateDraftPathDom() {
-  const pathEl = draftPathRef.value
-  if (!pathEl || !cachedGestureRect) return
-  const draft: OnyxInkStroke = {
-    id: 'draft',
-    tool: tool.value === 'eraser' ? 'fountain' : tool.value,
-    width: strokeWidth.value,
-    points: normalizePointsToRect(activePoints, cachedGestureRect),
-    createdAt: 0,
+function resetDraftPath() {
+  draftPathSegments = []
+  draftNormCount = 0
+  draftPrevNorm = null
+  if (draftRaf && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(draftRaf)
+    draftRaf = 0
   }
-  pathEl.setAttribute('d', strokeToSvgPath(draft, 1000, 1000))
+}
+
+function flushDraftPathDom() {
+  draftRaf = 0
+  const pathEl = draftPathRef.value
+  const rect = cachedGestureRect
+  if (!pathEl || !rect || rect.right <= rect.left || rect.bottom <= rect.top) return
+  const w = rect.right - rect.left
+  const h = rect.bottom - rect.top
+  for (let i = draftNormCount; i < activePoints.length; i++) {
+    const raw = activePoints[i]
+    const nx = Math.max(0, Math.min(1, (raw.x - rect.left) / w)) * 1000
+    const ny = Math.max(0, Math.min(1, (raw.y - rect.top) / h)) * 1000
+    if (!draftPrevNorm) {
+      draftPathSegments.push(`M ${nx.toFixed(1)} ${ny.toFixed(1)}`)
+    } else {
+      const mx = ((draftPrevNorm.x + nx) * 0.5).toFixed(1)
+      const my = ((draftPrevNorm.y + ny) * 0.5).toFixed(1)
+      draftPathSegments.push(`Q ${draftPrevNorm.x.toFixed(1)} ${draftPrevNorm.y.toFixed(1)} ${mx} ${my}`)
+    }
+    draftPrevNorm = { x: nx, y: ny }
+  }
+  draftNormCount = activePoints.length
+  if (draftPathSegments.length) {
+    pathEl.setAttribute('d', draftPathSegments.join(' '))
+  }
+}
+
+function scheduleDraftPathDom() {
+  if (draftRaf) return
+  if (typeof requestAnimationFrame === 'function') {
+    draftRaf = requestAnimationFrame(flushDraftPathDom)
+  } else {
+    flushDraftPathDom()
+  }
 }
 
 function onPointerDown(e: PointerEvent) {
   if (!props.enabled || props.modalOpen || inkHidden.value) return
   confirmClear.value = false
   if (e.pointerType === 'pen') penDetected.value = true
-  // 开启手写模式后严格屏蔽单指触控落墨，防止手指误触产生杂线或穿透翻页
+  // 开启手写模式后严格屏蔽单指触控落墨，防止手指误触产生杂线
   if (e.pointerType === 'touch') return
+  e.stopPropagation()
   const isBarrelErase = e.pointerType === 'eraser' || e.button === 5 || (e.buttons & 2) !== 0 || (e.buttons & 32) !== 0
   if (e.pointerType === 'pen' && onyxScribble.isNativeActive() && tool.value !== 'eraser' && !isBarrelErase) {
     return
@@ -375,9 +425,10 @@ function onPointerDown(e: PointerEvent) {
   drawingPointerId.value = e.pointerId
   cachedGestureRect = currentLimitRect()
   activePoints.length = 0
+  resetDraftPath()
   activePoints.push({ x: e.clientX, y: e.clientY, p: e.pressure || 0.5, t: Date.now() })
   hasActiveDraft.value = tool.value !== 'eraser' && !isBarrelErase
-  void nextTick(() => updateDraftPathDom())
+  void nextTick(() => flushDraftPathDom())
   ;(e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId)
 }
 
@@ -388,7 +439,8 @@ function onPointerMove(e: PointerEvent) {
   if ((tool.value === 'eraser' || barrelErasing.value) && strokes.value.length) {
     const rect = cachedGestureRect ?? currentLimitRect()
     if (rect) {
-      const hit = findIntersectingStrokeIds(strokes.value, normalizePointsToRect([pt], rect))
+      const sample = activePoints.length >= 2 ? [activePoints[activePoints.length - 2], pt] : [pt]
+      const hit = findIntersectingStrokeIds(strokes.value, normalizePointsToRect(sample, rect))
       if (hit.size > 0) {
         const merged = new Set(erasingIds.value)
         let changed = false
@@ -402,7 +454,22 @@ function onPointerMove(e: PointerEvent) {
       }
     }
   } else if (hasActiveDraft.value) {
-    updateDraftPathDom()
+    scheduleDraftPathDom()
+  }
+}
+
+function onPointerCancel(e: PointerEvent) {
+  if (drawingPointerId.value !== e.pointerId) return
+  drawingPointerId.value = null
+  activePoints.length = 0
+  barrelErasing.value = false
+  hasActiveDraft.value = false
+  resetDraftPath()
+  cachedGestureRect = null
+  erasingIds.value = new Set()
+  if (webFastModeActive) {
+    webFastModeActive = false
+    onyxEpd.exitFastModeNow()
   }
 }
 
@@ -413,6 +480,7 @@ function onPointerUp(e: PointerEvent) {
   const eraseGesture = tool.value === 'eraser' || barrelErasing.value
   barrelErasing.value = false
   hasActiveDraft.value = false
+  resetDraftPath()
   cachedGestureRect = null
   erasingIds.value = new Set()
   if (webFastModeActive) {
@@ -471,6 +539,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearTimeout(regalTimer)
   regalTimer = undefined
+  resetDraftPath()
   if (webFastModeActive) {
     webFastModeActive = false
     onyxEpd.exitFastModeNow()
@@ -500,7 +569,7 @@ onBeforeUnmount(() => {
     @pointerdown.stop="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
-    @pointercancel="onPointerUp"
+    @pointercancel="onPointerCancel"
     @click.stop
   >
     <svg
@@ -588,11 +657,11 @@ onBeforeUnmount(() => {
       </button>
       <div class="onyx-ink-widths" role="group" aria-label="笔触粗细">
         <button
-          v-for="(w, idx) in STROKE_WIDTH_PRESETS"
+          v-for="(w, idx) in widthPresets"
           :key="w"
           type="button"
           class="onyx-ink-btn onyx-ink-width-btn"
-          :class="{ active: Math.abs(strokeWidth - w) < 0.6 }"
+          :class="{ active: Math.abs(strokeWidth - w) < 0.8 }"
           @click="setStrokePreset(w)"
         >
           {{ idx === 0 ? '细' : idx === 1 ? '中' : '粗' }}
@@ -680,7 +749,7 @@ onBeforeUnmount(() => {
   right: 12px;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--eink-hit-gap-min, 8px);
   padding: 6px 8px;
   background: var(--card, #ffffff);
   color: var(--text, #111111);
@@ -696,10 +765,11 @@ onBeforeUnmount(() => {
 }
 .onyx-ink-widths {
   display: inline-flex;
-  gap: 4px;
+  gap: var(--eink-hit-gap-min, 8px);
 }
 .onyx-ink-width-btn {
-  min-inline-size: 40px;
+  min-inline-size: var(--eink-hit-target-min, 48px);
+  min-block-size: var(--eink-hit-target-min, 48px);
   padding: 6px 8px;
 }
 .onyx-ink-btn {

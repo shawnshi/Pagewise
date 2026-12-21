@@ -64,20 +64,20 @@
 
 /* Dark counterpart preserves readable contrast */
 :root[data-theme='dark'] :is(.stats, .settings, .dd-panel, .dd-mask) {
-  --eink-surface: #000000;
-  --eink-selected-surface: #222222;
+  --eink-surface: #181818;
+  --eink-selected-surface: #262626;
   --eink-secondary: #AAAAAA;
   --eink-body: #DDDDDD;
-  --eink-primary: #FFFFFF;
+  --eink-primary: #EAEAEA;
   --eink-border: #888888;
   --eink-border-subtle: #555555;
   --eink-focus: 2px solid #FFFFFF;
 
-  --bg: #000000;
-  --card: #000000;
-  --surface-2: #222222;
-  --surface-3: #222222;
-  --text: #FFFFFF;
+  --bg: #181818;
+  --card: #181818;
+  --surface-2: #262626;
+  --surface-3: #333333;
+  --text: #EAEAEA;
   --text-2: #DDDDDD;
   --text-3: #AAAAAA;
   --border: #888888;
@@ -85,7 +85,7 @@
   --brand: #FFFFFF;
   --brand-hover: #DDDDDD;
   --brand-active: #FFFFFF;
-  --on-brand: #000000;
+  --on-brand: #181818;
   --ring: 0 0 0 2px #FFFFFF;
 }
 

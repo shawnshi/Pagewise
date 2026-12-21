@@ -198,7 +198,7 @@ internal class NativeStateStore(
             .toInt()
 
     private fun <T> transaction(action: () -> T): T {
-        database.beginTransaction()
+        database.beginTransactionNonExclusive()
         var primary: Exception? = null
         try {
             val result = action()

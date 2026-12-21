@@ -34,22 +34,31 @@ function onInput(e: Event) {
   const v = Number((e.target as HTMLInputElement).value)
   if (Number.isFinite(v)) emit('update:modelValue', v)
 }
+function nudge(dir: -1 | 1) {
+  const delta = props.step ?? (props.max - props.min) / 10
+  const next = Math.max(props.min, Math.min(props.max, Math.round((props.modelValue + dir * delta) * 1000) / 1000))
+  if (next !== props.modelValue) emit('update:modelValue', next)
+}
 </script>
 
 <template>
   <div class="level-slider" :style="{ '--fill': pct(modelValue) + '%' }">
-    <input
-      class="ls-range"
-      type="range"
-      :min="min"
-      :max="max"
-      :step="step ?? 0.01"
-      :value="modelValue"
-      :aria-label="label"
-      :aria-valuetext="valueText ? `${valueText} · ${stops[nearest].label}` : stops[nearest].label"
-      @input="onInput"
-    />
-    <span v-if="valueText" class="ls-value" aria-hidden="true">{{ valueText }}</span>
+    <div class="ls-track-row">
+      <button type="button" class="ls-nudge" :aria-label="label + ' -'" :disabled="modelValue <= min" @click="nudge(-1)">−</button>
+      <input
+        class="ls-range"
+        type="range"
+        :min="min"
+        :max="max"
+        :step="step ?? 0.01"
+        :value="modelValue"
+        :aria-label="label"
+        :aria-valuetext="valueText ? `${valueText} · ${stops[nearest].label}` : stops[nearest].label"
+        @input="onInput"
+      />
+      <button type="button" class="ls-nudge" :aria-label="label + ' +'" :disabled="modelValue >= max" @click="nudge(1)">+</button>
+      <span v-if="valueText" class="ls-value" aria-hidden="true">{{ valueText }}</span>
+    </div>
     <div class="ls-stops">
       <button
         v-for="(s, i) in stops"
@@ -90,10 +99,37 @@ function onInput(e: Event) {
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
+.ls-track-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ls-nudge {
+  flex: 0 0 auto;
+  min-inline-size: var(--eink-hit-target-min, 44px);
+  min-block-size: var(--eink-hit-target-min, 44px);
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--text);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ls-nudge:active {
+  background: var(--eink-solid-black, #000000);
+  color: var(--eink-surface-pure, #ffffff);
+}
+.ls-nudge:disabled {
+  color: var(--text-3);
+  border-color: var(--border);
+  cursor: not-allowed;
+}
 .ls-range {
   display: block;
+  flex: 1;
+  min-width: 0;
   width: 100%;
-  height: 22px;
+  height: 28px;
   margin: 0;
   accent-color: var(--brand);
   cursor: pointer;
@@ -139,8 +175,8 @@ function onInput(e: Event) {
   background: var(--brand);
 }
 .ls-stop:focus-visible {
-  outline: none;
-  box-shadow: var(--ring);
+  outline: 2px solid var(--border-strong);
+  outline-offset: 2px;
   border-radius: var(--radius-sm);
 }
 @media (hover: none) {

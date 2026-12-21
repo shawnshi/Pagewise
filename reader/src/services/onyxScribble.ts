@@ -376,6 +376,23 @@ export function strokeToSvgPath(stroke: OnyxInkStroke, widthPx = 1000, heightPx 
   return computeStrokeSvgPath(stroke, widthPx, heightPx)
 }
 
+function pointToSegmentDistSq(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const abx = bx - ax
+  const aby = by - ay
+  const lenSq = abx * abx + aby * aby
+  if (lenSq <= 1e-12) {
+    const dx = px - ax
+    const dy = py - ay
+    return dx * dx + dy * dy
+  }
+  let t = ((px - ax) * abx + (py - ay) * aby) / lenSq
+  if (t < 0) t = 0
+  else if (t > 1) t = 1
+  const dx = px - (ax + t * abx)
+  const dy = py - (ay + t * aby)
+  return dx * dx + dy * dy
+}
+
 function strokeHitsEraserBox(
   stroke: OnyxInkStroke,
   eraserPoints: OnyxNormPoint[],
@@ -389,12 +406,36 @@ function strokeHitsEraserBox(
   if (geom.maxX < eMinX || geom.minX > eMaxX || geom.maxY < eMinY || geom.minY > eMaxY) {
     return false
   }
-  for (const sp of stroke.points) {
-    if (sp.x < eMinX || sp.x > eMaxX || sp.y < eMinY || sp.y > eMaxY) continue
+  const pts = stroke.points
+  if (!pts.length) return false
+  if (pts.length === 1) {
+    const sp = pts[0]
     for (const ep of eraserPoints) {
       const dx = sp.x - ep.x
       const dy = sp.y - ep.y
       if (dx * dx + dy * dy <= r2) return true
+    }
+    return false
+  }
+  // True point-to-segment distance so decimated 2-point straight lines/underlines erase cleanly across their middle.
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i]
+    const b = pts[i + 1]
+    const sMinX = a.x < b.x ? a.x : b.x
+    const sMaxX = a.x > b.x ? a.x : b.x
+    const sMinY = a.y < b.y ? a.y : b.y
+    const sMaxY = a.y > b.y ? a.y : b.y
+    if (sMaxX < eMinX || sMinX > eMaxX || sMaxY < eMinY || sMinY > eMaxY) continue
+    for (let j = 0; j < eraserPoints.length; j++) {
+      const ep = eraserPoints[j]
+      if (pointToSegmentDistSq(ep.x, ep.y, a.x, a.y, b.x, b.y) <= r2) return true
+      // Also sample midpoint between consecutive eraser points to avoid skipping thin lines on fast swipes.
+      if (j > 0) {
+        const prev = eraserPoints[j - 1]
+        const mx = (prev.x + ep.x) * 0.5
+        const my = (prev.y + ep.y) * 0.5
+        if (pointToSegmentDistSq(mx, my, a.x, a.y, b.x, b.y) <= r2) return true
+      }
     }
   }
   return false
@@ -459,7 +500,16 @@ class OnyxScribbleService {
   private lastNativeSyncKey: string | null = null
   private listeners = new Set<ScribbleListener>()
   private hookInstalled = false
+  private static readonly MAX_CACHE_PAGES = 64
   private memoryCache = new Map<string, OnyxInkStroke[]>()
+  private cacheSet(key: string, value: OnyxInkStroke[]) {
+    if (this.memoryCache.has(key)) this.memoryCache.delete(key)
+    this.memoryCache.set(key, value)
+    if (this.memoryCache.size > OnyxScribbleService.MAX_CACHE_PAGES) {
+      const oldest = this.memoryCache.keys().next().value
+      if (oldest !== undefined) this.memoryCache.delete(oldest)
+    }
+  }
 
   private bridge(host?: ScribbleBridgeHost) {
     const target = host ?? (typeof window === 'undefined' ? undefined : (window as ScribbleBridgeHost))
@@ -546,7 +596,7 @@ class OnyxScribbleService {
       if (!raw) return []
       const parsed = JSON.parse(raw)
       if (!Array.isArray(parsed)) return []
-      this.memoryCache.set(cacheKey, parsed)
+      this.cacheSet(cacheKey, parsed)
       return parsed
     } catch {
       return []
@@ -558,7 +608,7 @@ class OnyxScribbleService {
     const cacheKey = makeInkRecordId(bookId, pageKey)
     const rec = await idbGetRecord(cacheKey)
     if (rec && rec.strokes.length) {
-      this.memoryCache.set(cacheKey, rec.strokes)
+      this.cacheSet(cacheKey, rec.strokes)
       return rec.strokes
     }
     const legacy = this.loadPageStrokes(bookId, pageKey)
@@ -592,7 +642,7 @@ class OnyxScribbleService {
     const cacheKey = makeInkRecordId(bookId, pageKey)
     const copy = strokes.map(s => ({ ...s, points: [...s.points] }))
     if (!copy.length) this.memoryCache.delete(cacheKey)
-    else this.memoryCache.set(cacheKey, copy)
+    else this.cacheSet(cacheKey, copy)
     return this.saveToLocalStorage(bookId, pageKey, copy)
   }
 
@@ -601,7 +651,7 @@ class OnyxScribbleService {
     const cacheKey = makeInkRecordId(bookId, pageKey)
     const copy = strokes.map(s => ({ ...s, points: [...s.points] }))
     if (!copy.length) this.memoryCache.delete(cacheKey)
-    else this.memoryCache.set(cacheKey, copy)
+    else this.cacheSet(cacheKey, copy)
 
     if (typeof indexedDB !== 'undefined') {
       const idbResult = await idbPutRecord(bookId, pageKey, copy)

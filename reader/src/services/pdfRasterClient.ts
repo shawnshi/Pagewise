@@ -1,8 +1,11 @@
 import { onyxNativeAccelerator, type OnyxNativePdfInfo } from './onyxNativeAccelerator.ts'
+import type { MarginCropBox } from './pdfMarginCrop.ts'
 
 export interface PdfRasterResult { bitmap: ImageBitmap; renderer: string }
 export interface PdfRasterRequest { page: number; width: number; height: number; renderer: string }
-type Job = { id: number; revision: number; request: PdfRasterRequest; priority: number; resolve: (result: PdfRasterResult) => void; reject: (error: Error) => void }
+type Job =
+  | { kind: 'render'; id: number; revision: number; request: PdfRasterRequest; priority: number; resolve: (result: PdfRasterResult) => void; reject: (error: Error) => void }
+  | { kind: 'detectCrop'; id: number; revision: number; page: number; width: number; priority: number; resolve: (crop: MarginCropBox) => void; reject: (error: Error) => void }
 let nextSession = 0
 const cancelled = () => new DOMException('Obsolete PDF raster', 'AbortError')
 
@@ -57,7 +60,21 @@ export class PdfRasterClient {
         if (priority > 0) { reject(cancelled()); return }
         this.queue.pop()!.reject(cancelled())
       }
-      this.queue.push({ id: ++this.id, revision, request, priority, resolve, reject })
+      this.queue.push({ kind: 'render', id: ++this.id, revision, request, priority, resolve, reject })
+      this.queue.sort((a, b) => a.priority - b.priority || a.id - b.id)
+      this.pump()
+    })
+  }
+  detectCrop(page: number, revision: number, width = 360, priority = 0): Promise<MarginCropBox> {
+    if (this.closed) return Promise.reject(new Error('PDF raster client closed'))
+    if (this.failure) return Promise.reject(this.failure)
+    if (revision !== this.revision) return Promise.reject(cancelled())
+    return new Promise((resolve, reject) => {
+      if (this.queue.length >= 8) {
+        if (priority > 0) { reject(cancelled()); return }
+        this.queue.pop()!.reject(cancelled())
+      }
+      this.queue.push({ kind: 'detectCrop', id: ++this.id, revision, page, width, priority, resolve, reject })
       this.queue.sort((a, b) => a.priority - b.priority || a.id - b.id)
       this.pump()
     })
@@ -95,6 +112,10 @@ export class PdfRasterClient {
           this.delivering = true
           if (data.error) job.reject(new Error(data.error))
           else if (job.revision !== this.revision) { data.bitmap?.close(); job.reject(cancelled()) }
+          else if (job.kind === 'detectCrop') {
+            if (!data.crop) job.reject(new Error('PDF worker returned no crop'))
+            else job.resolve(data.crop)
+          }
           else if (!data.bitmap) job.reject(new Error('PDF worker returned no bitmap'))
           else job.resolve({ bitmap: data.bitmap, renderer: data.renderer })
           // The view consumes/closes the transferred bitmap in its await continuation
@@ -111,7 +132,13 @@ export class PdfRasterClient {
     if (!job) return
     this.active = job
     this.arm()
-    try { this.worker.postMessage({ kind: 'render', session: this.session, revision: job.revision, id: job.id, ...job.request }) }
+    try {
+      if (job.kind === 'detectCrop') {
+        this.worker.postMessage({ kind: 'detectCrop', session: this.session, revision: job.revision, id: job.id, page: job.page, width: job.width })
+      } else {
+        this.worker.postMessage({ kind: 'render', session: this.session, revision: job.revision, id: job.id, ...job.request })
+      }
+    }
     catch (error) { this.fail(error instanceof Error ? error : new Error(String(error))) }
   }
   private fail(error: Error, reopen = false) {

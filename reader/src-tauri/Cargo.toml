@@ -38,3 +38,10 @@ fontdb = "0.23"
 # upstream Tauri no longer enables this transitive build dependency.
 [patch.crates-io]
 cargo_metadata = { path = "vendor/cargo_metadata" }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

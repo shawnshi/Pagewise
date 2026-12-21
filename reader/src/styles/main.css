@@ -96,10 +96,16 @@
   --dur-slow: 0ms;
   --ease: step-start;
 
+  /* 物理触控与间距校准 (Spec v2.1 §2.1): 由 stores/layout.ts 启动时按设备校准覆盖 */
+  --mm-per-css-px: 0.16933;
+  --eink-hit-target-min: max(48px, calc(8.0 / var(--mm-per-css-px) * 1px));
+  --eink-hit-gap-min: max(8px, calc(1.35 / var(--mm-per-css-px) * 1px));
+
   /* 触控 */
-  --control-h: 40px;
-  --control-h-sm: 34px;
+  --control-h: 48px;
+  --control-h-sm: 44px;
   --tap-min: 48px;
+  --bg-subtle: var(--eink-surface-subtle);
 
   /* 排印字体族 */
   --font-serif: 'PW Source Han Serif', 'Source Han Serif SC', 'Noto Serif CJK SC', 'SimSun', 'Songti SC', 'EB Garamond', 'Georgia', serif;
@@ -110,33 +116,35 @@
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --eink-surface-pure: #000000;
-  --eink-surface-subtle: #222222;
+  /* EINK-01-DARK: Y1 deep charcoal canvas (#181818) avoids severe microcapsule ghosting on pure #000000 */
+  --eink-surface-pure: #181818;
+  --eink-surface-subtle: #262626;
   --eink-surface-container: #333333;
   --eink-border-hairline: #555555;
   --eink-text-muted: #999999;
   --eink-text-secondary: #cccccc;
-  --eink-text-primary: #eeeeee;
+  --eink-text-primary: #eaeaea;
   --eink-solid-black: #ffffff;
 
   --brand: #ffffff;
   --brand-hover: #eeeeee;
   --brand-active: #ffffff;
-  --brand-light: #222222;
-  --brand-soft: #222222;
-  --on-brand: #000000;
+  --brand-light: #262626;
+  --brand-soft: #262626;
+  --on-brand: #181818;
 
-  --bg: #000000;
-  --card: #000000;
-  --surface-2: #222222;
+  --bg: #181818;
+  --card: #181818;
+  --surface-2: #262626;
   --surface-3: #333333;
-  --text: #eeeeee;
+  --bg-subtle: #262626;
+  --text: #eaeaea;
   --text-2: #cccccc;
   --text-3: #999999;
   --border: #555555;
   --border-strong: #ffffff;
   --overlay: rgba(0, 0, 0, 0.55);
-  --skeleton: #222222;
+  --skeleton: #262626;
   --skeleton-shine: #333333;
 
   --danger: #ffffff;
@@ -154,18 +162,18 @@
    普通声明里的 color-mix 由构建期 PostCSS 插件 (vite.legacy.ts) 自动插入回退。 */
 @supports not (color: color-mix(in srgb, red 50%, blue)) {
   :root {
-    --brand-soft: rgba(22, 100, 255, 0.1);
-    --danger-soft: rgba(229, 56, 59, 0.1);
-    --success-soft: rgba(18, 138, 62, 0.1);
-    --warning-soft: rgba(180, 83, 9, 0.1);
-    --ring: 0 0 0 3px rgba(22, 100, 255, 0.28);
+    --brand-soft: #eeeeee;
+    --danger-soft: #eeeeee;
+    --success-soft: #eeeeee;
+    --warning-soft: #eeeeee;
+    --ring: 0 0 0 2px #000000;
   }
   :root[data-theme='dark'] {
-    --brand-soft: rgba(91, 141, 255, 0.16);
-    --danger-soft: rgba(255, 107, 107, 0.1);
-    --success-soft: rgba(74, 222, 128, 0.1);
-    --warning-soft: rgba(245, 165, 36, 0.1);
-    --ring: 0 0 0 3px rgba(91, 141, 255, 0.28);
+    --brand-soft: #262626;
+    --danger-soft: #262626;
+    --success-soft: #262626;
+    --warning-soft: #262626;
+    --ring: 0 0 0 2px #ffffff;
   }
 }
 
@@ -247,11 +255,11 @@ svg {
 }
 
 ::selection {
-  background: rgba(22, 100, 255, 0.25);
-  color: inherit;
+  background: #dddddd;
+  color: #000000;
 }
 :root[data-theme='dark'] ::selection {
-  background: rgba(106, 155, 255, 0.4);
+  background: #444444;
   color: #ffffff;
 }
 
@@ -337,9 +345,9 @@ svg {
   outline-offset: 1px;
 }
 .btn:disabled {
-  opacity: 0.45;
   cursor: not-allowed;
-  background: var(--card);
+  background: var(--surface-2);
+  color: var(--eink-text-muted);
   border-color: var(--border);
 }
 .btn svg {
@@ -757,30 +765,44 @@ input[type='range'] {
 /* The existing user-selected e-ink mode also controls the surrounding UI; disabling it restores the normal palette. */
 :root.pagewise-eink, .lr-eink {
   color-scheme: light;
-  --bg: #ffffff; --card: #ffffff; --surface-2: #f0f0f0; --surface-3: #e0e0e0;
-  --text: #000000; --text-2: #444444; --text-3: #555555;
-  --border: #777777; --border-strong: #000000; --divider: #bbbbbb;
+  --bg: #ffffff; --card: #ffffff; --surface-2: #eeeeee; --surface-3: #dddddd;
+  --bg-subtle: #eeeeee;
+  --text: #111111; --text-2: #444444; --text-3: #777777;
+  --border: #bbbbbb; --border-strong: #000000; --divider: #bbbbbb;
   --brand: #000000; --brand-hover: #444444; --brand-active: #000000;
-  --brand-light: #e0e0e0; --brand-soft: #e0e0e0; --on-brand: #ffffff;
-  --danger: #000000; --danger-soft: #f0f0f0; --success: #000000; --success-soft: #f0f0f0;
-  --warning: #000000; --warning-soft: #f0f0f0; --overlay: #ffffff;
-  --annotation-bg: #e0e0e0;
-  --radius: 4px; --radius-sm: 4px; --radius-lg: 4px; --radius-xl: 4px;
-  --control-h: 48px; --control-h-sm: 48px;
+  --brand-light: #dddddd; --brand-soft: #eeeeee; --on-brand: #ffffff;
+  --danger: #000000; --danger-soft: #eeeeee; --success: #000000; --success-soft: #eeeeee;
+  --warning: #000000; --warning-soft: #eeeeee; --overlay: #ffffff;
+  --annotation-bg: #dddddd;
+  --radius: 0px; --radius-sm: 0px; --radius-lg: 0px; --radius-xl: 2px;
+  --control-h: var(--eink-hit-target-min, 48px); --control-h-sm: var(--eink-hit-target-min, 48px);
   --shadow-sm: none; --shadow: none; --shadow-md: none; --shadow-lg: none;
 }
 .lr-eink[data-reader-theme="dark"],
 :root.pagewise-eink[data-theme="dark"],
 :root.pagewise-eink:has(.lr-eink[data-reader-theme="dark"]) {
   color-scheme: dark;
-  --bg: #000000; --card: #000000; --surface-2: #1a1a1a; --surface-3: #333333;
-  --text: #ffffff; --text-2: #cccccc; --text-3: #bbbbbb;
-  --border: #888888; --border-strong: #ffffff; --divider: #444444;
+  --bg: #181818; --card: #181818; --surface-2: #262626; --surface-3: #333333;
+  --bg-subtle: #262626;
+  --text: #eaeaea; --text-2: #cccccc; --text-3: #999999;
+  --border: #555555; --border-strong: #ffffff; --divider: #555555;
   --brand: #ffffff; --brand-hover: #cccccc; --brand-active: #ffffff;
-  --brand-light: #333333; --brand-soft: #333333; --on-brand: #000000;
-  --danger: #ffffff; --danger-soft: #1a1a1a; --success: #ffffff; --success-soft: #1a1a1a;
-  --warning: #ffffff; --warning-soft: #1a1a1a; --overlay: #000000;
+  --brand-light: #333333; --brand-soft: #262626; --on-brand: #181818;
+  --danger: #ffffff; --danger-soft: #262626; --success: #ffffff; --success-soft: #262626;
+  --warning: #ffffff; --warning-soft: #262626; --overlay: rgba(24, 24, 24, 0.55);
   --annotation-bg: #333333;
+}
+.eink-hit-target {
+  min-inline-size: var(--eink-hit-target-min, 48px);
+  min-block-size: var(--eink-hit-target-min, 48px);
+}
+.pagewise-eink :is(button, .btn, [role="button"], [role="menuitem"], .eink-hit-target):is(:active, .is-pressed),
+.lr-eink :is(button, .btn, [role="button"], [role="menuitem"], .eink-hit-target):is(:active, .is-pressed),
+.eink-hit-target.is-pressed {
+  background-color: var(--eink-solid-black) !important;
+  color: var(--eink-surface-pure) !important;
+  outline: 2px solid var(--eink-solid-black) !important;
+  outline-offset: -2px !important;
 }
 .pagewise-eink *, .pagewise-eink *::before, .pagewise-eink *::after,
 .eink-shell *, .eink-shell *::before, .eink-shell *::after,

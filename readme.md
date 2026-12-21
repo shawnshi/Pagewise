@@ -21,6 +21,18 @@
 - **Debug APK SHA-256**：`d115ea83a421e45c605413ee388b48fada318da36a7517b116737b6bc5a5621c`
 - **固定签名证书 SHA-256**：`2eb3f344cefb863cf1481cf643a200315fd7e26970f594dc7442b03a5272fa44`（`arm64-v8a`，`minSdk 24 / targetSdk 36`）
 
+### 最新 `main` 构建与 NoteX3Pro 实测（2026-12-21，3,022 册真实书库）
+
+以下为当前 `main` 分支本地重建产物在 **BOOX Note X3 Pro（Android 12, `9D7BC516`）** 原位覆盖安装后的实测结果（保留用户数据，未覆盖上方已发布的 `v2.8.5` GitHub Release 附件）：
+
+| 产物 | 12-08 基线 | 最新实测 | 变化 | 本地产物 SHA-256 |
+|---|---|---|---|---|
+| `libpagewise_lib.so`（arm64 release） | `76,658,320` B（73.10 MiB） | `19,377,992` B（18.48 MiB） | **-74.7%** | — |
+| `app-arm64-release.apk`（R8 压缩） | `92,012,911` B（87.75 MiB） | `29,454,896` B（28.09 MiB） | **-68.0%** | `b8d53cd81416f11a3d7fba0907323bb70857e2be38aadb239d6a2cccfa2d8b33` |
+| `app-arm64-debug.apk` | `361,738,361` B（344.98 MiB） | `101,458,512` B（96.76 MiB） | **-72.0%** | `75471dac721383ff17f89b82c61e85c942169c900e4d75cf9fd3eada2cacb8dd` |
+
+- **冷启动与运行状态**：Release 原生冷启动 `TotalTime: 557 ms`（`WaitTime: 571 ms`，`RecyclerView=1`，零崩溃、零 R8 异常、零 `JSONException`、零 `native_pages_not_ready`、零字体 404）；Debug 冷启动 `TotalTime: 1313 ms`，5/5 底部标签 `ErrCount=0`；APK 内 `pdfium_so_count=0`、`cjk_font_count=0`。
+
 ---
 
 ## 设计体系：极简纸感（Editorial Paper & Ink）
@@ -54,6 +66,12 @@
 ---
 
 ## v2.8.5 关键更新与版本脉络
+
+### 最新 `main` 架构与性能更新（D1 + D2 + D3）
+1. **D1（移除 `pdfiumandroid`）**：新增纯 JVM 有界 PDF Info/XMP 解析器 `NativePdfInfoParser.kt` 替代 `io.legere:pdfiumandroid`，封面渲染保留平台 `PdfRenderer`，APK 内零 `pdfium` `.so`。
+2. **D2（双层字体架构）**：保留 4 个拉丁可变 WOFF2 随包内置（`dist/fonts/` 共 `1,801,510` 字节 / `1.718 MiB`）；3 个大型 CJK WOFF2（`45,364,568` 字节）迁至 `reader/font-packs/cjk/`，通过 `cjkFontPacks.ts` 支持离线导入与 SHA-256 校验，未安装时 `fonts.css` 以零 404 `local(...)` 回退系统字体。
+3. **D3（`RecyclerView` 与原生冷启动）**：新增 `NativeRecyclerList.kt`（`ListAdapter` + `DiffUtil`、`itemAnimator = null`）接入书架、笔记与目录；`MainActivity` / `NativeManagementHost` / `NativePagesPlugin` 解耦 WebView `ready`，实现原生冷启动与 `pendingWebNavigation` 路由回放（依赖离线固定为本地缓存的 `androidx.recyclerview:recyclerview:1.2.1`）。
+4. **全栈 UI/交互与性能加固**：`paginator.js` 新增 `batchAttributes()` 属性合批与不变短路；PDF Worker 低分辨率 `detectCrop` 消除主线程 GPU 回读并补齐链接缓存；手写层改用 `shallowRef` 与线段级/中点插值橡皮擦；夜间深色统一 `#181818`、48dp 触控热区与 `< 132mm` 窄屏双栏防挤压；SQLite 增加复合索引与 `mmap_size=32MB`；Rust `[profile.release]` 启用 `opt-level = "s"`、`lto = "thin"`、`codegen-units = 1`、`strip = true`。
 
 ### v2.8.5 重点交付
 1. **阅读统计可视化重塑**：`NativeStatsPanel` 与 `NativeStatsSettingsUi` 落地 `editorialMetricHero`、无框分栏 KPI 单元、7 日等宽竖条节奏图、带网格参考线的 `DailyBars` 柱状图与全宽自适应 `YearHeatmap` 年历月格。
@@ -98,6 +116,8 @@ Pagewise/
 ├── tests/                          # PowerShell 准入测试集
 └── reader/
     ├── package.json                # 前端依赖与构建/测试脚本
+    ├── font-packs/
+    │   └── cjk/                    # 可选离线 CJK WOFF2 字体包（SHA-256 校验）
     ├── src/                        # Vue 页面、排版/AI/阅读核心服务与样式
     ├── src-tauri/
     │   ├── src/                    # Rust 命令与字体/容器桥接
@@ -136,6 +156,7 @@ npm run android:build:release
 # 版本一致性与契约检查
 npm run check:release
 node --experimental-strip-types --test scripts/test-ux-10x-contracts.mjs
+node --experimental-strip-types --test scripts/test-world-class-100x-contracts.mjs
 ```
 
 Windows 下若未开启开发者模式（无符号链接权限导致 `tauri android build` 末尾符号链接失败），可在编译出 `src-tauri/target/aarch64-linux-android/{release,debug}/libpagewise_lib.so` 后，将其拷贝至 `src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libpagewise_lib.so`，再于 `reader/src-tauri/gen/android` 执行 `.\gradlew.bat :app:assembleArm64Release` 或 `:app:assembleArm64Debug`。

@@ -7,6 +7,8 @@ export interface EinkStreamAggregatorOptions {
   minSentenceChars?: number
   /** Aggregate at most N milliseconds before flushing to UI + DU fast mode. Default: 1200. */
   maxWaitMs?: number
+  /** Fast waveform mode during streaming flush ('du' default for compat, 'a2' for Spec v2.1 §5.4). */
+  mode?: 'du' | 'a2'
   /** Whether E-Ink waveform & batching orchestration is active. Default: true. */
   einkEnabled?: boolean
   /** Callback invoked with each batched text delta. */
@@ -27,6 +29,7 @@ export class EinkStreamAggregator {
   private readonly maxBatchChars: number
   private readonly minSentenceChars: number
   private readonly maxWaitMs: number
+  private readonly mode: 'du' | 'a2'
   private readonly einkEnabled: boolean
   private readonly onFlush: (chunk: string) => void
   private readonly onComplete?: () => void
@@ -42,6 +45,7 @@ export class EinkStreamAggregator {
     this.maxBatchChars = Math.max(1, Math.round(options.maxBatchChars ?? 48))
     this.minSentenceChars = Math.max(1, Math.min(this.maxBatchChars, Math.round(options.minSentenceChars ?? 24)))
     this.maxWaitMs = Math.max(16, Math.round(options.maxWaitMs ?? 1200))
+    this.mode = options.mode ?? 'du'
     this.einkEnabled = options.einkEnabled ?? true
     this.onFlush = options.onFlush
     this.onComplete = options.onComplete
@@ -84,7 +88,7 @@ export class EinkStreamAggregator {
     this.buffer = ''
     if (this.einkEnabled && !this.enteredFastMode) {
       this.enteredFastMode = true
-      onyxEpd.enterFastMode('stream', 'du')
+      onyxEpd.enterFastMode('stream', this.mode)
     }
     this.onFlush(chunk)
   }

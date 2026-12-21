@@ -593,7 +593,10 @@ internal class NativeSettingsPageLayout(
 
     private val dividerPaint =
         android.graphics.Paint().apply {
-            color = android.graphics.Color.parseColor("#BBBBBB")
+            val bg =
+                (background as? android.graphics.drawable.ColorDrawable)?.color
+                    ?: android.graphics.Color.WHITE
+            color = NativeUi.divider(bg)
         }
 
     init {

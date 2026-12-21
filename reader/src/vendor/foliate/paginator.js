@@ -463,15 +463,25 @@ class View {
         const { width, height, margin } = this.#layout
         const vertical = this.#vertical
         const doc = this.document
-        for (const el of doc.body.querySelectorAll('img, svg, video')) {
-            // preserve max size if they are already set
-            const { maxHeight, maxWidth } = doc.defaultView.getComputedStyle(el)
-            setStylesImportant(el, {
+        const els = doc.body.querySelectorAll('img, svg, video')
+        if (!els.length) return
+        // Batch all computed-style reads before style writes to avoid O(N) forced synchronous layouts.
+        const win = doc.defaultView
+        const measured = new Array(els.length)
+        for (let i = 0; i < els.length; i++) {
+            const { maxHeight, maxWidth } = win.getComputedStyle(els[i])
+            measured[i] = [maxHeight, maxWidth]
+        }
+        const maxH = `${height - margin * 2}px`
+        const maxW = `${width - margin * 2}px`
+        for (let i = 0; i < els.length; i++) {
+            const [maxHeight, maxWidth] = measured[i]
+            setStylesImportant(els[i], {
                 'max-height': vertical
                     ? (maxHeight !== 'none' && maxHeight !== '0px' ? maxHeight : '100%')
-                    : `${height - margin * 2}px`,
+                    : maxH,
                 'max-width': vertical
-                    ? `${width - margin * 2}px`
+                    ? maxW
                     : (maxWidth !== 'none' && maxWidth !== '0px' ? maxWidth : '100%'),
                 'object-fit': 'contain',
                 'page-break-inside': 'avoid',
@@ -620,6 +630,10 @@ export class Paginator extends HTMLElement {
     #frameHandle = null
     #maintainTimer = null
     #relocTimer = null
+    #batchDepth = 0
+    #batchNeedsRender = false
+    #batchNeedsSyncMode = false
+    #batchNeedsExitCont = false
     constructor() {
         super()
         this.#root.innerHTML = `<style>
@@ -819,9 +833,44 @@ export class Paginator extends HTMLElement {
         }
         this.#mediaQuery.addEventListener('change', this.#mediaQueryListener)
     }
-    attributeChangedCallback(name, _, value) {
+    batchAttributes(fn) {
+        this.#batchDepth++
+        try {
+            return fn()
+        } finally {
+            this.#batchDepth--
+            if (this.#batchDepth === 0) {
+                const needExit = this.#batchNeedsExitCont
+                const needRender = this.#batchNeedsRender
+                const needSync = this.#batchNeedsSyncMode
+                this.#batchNeedsExitCont = false
+                this.#batchNeedsRender = false
+                this.#batchNeedsSyncMode = false
+                if (needExit) {
+                    if (this.#mode === 'cont' && !this.#wantCont() && !this.#busy) {
+                        this.#exitCont()
+                        this.render()
+                    } else {
+                        if (needRender) this.render()
+                        if (needSync) this.#syncMode()
+                    }
+                } else {
+                    if (needRender) this.render()
+                    if (needSync) this.#syncMode()
+                }
+            }
+        }
+    }
+    attributeChangedCallback(name, oldValue, value) {
+        if (oldValue === value) return
         switch (name) {
             case 'flow':
+                if (this.#batchDepth > 0) {
+                    this.#batchNeedsExitCont = true
+                    this.#batchNeedsRender = true
+                    this.#batchNeedsSyncMode = true
+                    break
+                }
                 // LightRead: leave continuous mode while the slots are still laid out
                 // as scrolled, so the reading position can be measured
                 if (this.#mode === 'cont' && !this.#wantCont() && !this.#busy) {
@@ -833,19 +882,20 @@ export class Paginator extends HTMLElement {
                 }
                 break
             case 'continuous':
+                if (this.#batchDepth > 0) {
+                    this.#batchNeedsSyncMode = true
+                    break
+                }
                 this.#syncMode()
                 break
             case 'gap':
             case 'margin':
             case 'max-block-size':
             case 'max-column-count':
-                this.#top.style.setProperty('--_' + name, value)
-                this.render()
-                break
             case 'max-inline-size':
-                // needs explicit `render()` as it doesn't necessarily resize
                 this.#top.style.setProperty('--_' + name, value)
-                this.render()
+                if (this.#batchDepth > 0) this.#batchNeedsRender = true
+                else this.render()
                 break
         }
     }

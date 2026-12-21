@@ -785,7 +785,7 @@ function onSpeedInput(e: Event) {
   border-radius: inherit;
   background: var(--brand);
   transform-origin: left center;
-  transition: transform 0.4s ease;
+  transition: none;
 }
 .rm-progress-sub {
   display: flex;
@@ -936,7 +936,7 @@ function onSpeedInput(e: Event) {
   cursor: pointer;
 }
 .rm-toggle + .rm-toggle {
-  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-top: 1px solid var(--border);
 }
 .rm-switch {
   position: relative;

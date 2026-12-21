@@ -9,6 +9,8 @@
   "fonts": [
     {
       "file": "SourceHanSerifSC-VF.woff2",
+      "tier": "optional-cjk-pack",
+      "packPath": "font-packs/cjk/SourceHanSerifSC-VF.woff2",
       "source": "https://raw.githubusercontent.com/adobe-fonts/source-han-serif/2.003R/Variable/WOFF2/OTF/SourceHanSerifSC-VF.otf.woff2",
       "sourceSha256": "3b9451444b4a3554ab061a43cb79dc11c72c0dbc381f148c56c542dca9c0a7e3",
       "sha256": "3b9451444b4a3554ab061a43cb79dc11c72c0dbc381f148c56c542dca9c0a7e3",
@@ -62,6 +64,8 @@
     },
     {
       "file": "SourceHanSansSC-VF.woff2",
+      "tier": "optional-cjk-pack",
+      "packPath": "font-packs/cjk/SourceHanSansSC-VF.woff2",
       "source": "https://raw.githubusercontent.com/adobe-fonts/source-han-sans/2.005R/Variable/WOFF2/OTF/SourceHanSansSC-VF.otf.woff2",
       "sourceSha256": "085cc88c530b9c434165ab926f81608a55b24e60e05719f3d41340ac45d9c62f",
       "sha256": "085cc88c530b9c434165ab926f81608a55b24e60e05719f3d41340ac45d9c62f",
@@ -115,6 +119,7 @@
     },
     {
       "file": "Literata-Regular.woff2",
+      "tier": "bundled",
       "source": "https://raw.githubusercontent.com/googlefonts/literata/main/fonts/variable/Literata%5Bopsz,wght%5D.ttf",
       "sourceSha256": "b41138c9373112f32abb589cc22e8674b06ed4048b0c513be922bdd26f274440",
       "sha256": "f8b8199c3486343abe39c5c82ae52e9d3140f464841d58c597d27b2a5cff45db",
@@ -174,6 +179,7 @@
     },
     {
       "file": "Literata-Italic.woff2",
+      "tier": "bundled",
       "source": "https://raw.githubusercontent.com/googlefonts/literata/main/fonts/variable/Literata-Italic%5Bopsz,wght%5D.ttf",
       "sourceSha256": "d483dfaeba9cbf4ce71d32a52ee65df82f7e35b15fff8d1011cdb242d1fcd465",
       "sha256": "99a53c08ea79c24758b12ce32affb860daf5a0ea9601b5fcbbf78942e8a47be8",
@@ -233,6 +239,8 @@
     },
     {
       "file": "LXGWWenKaiScreen.woff2",
+      "tier": "optional-cjk-pack",
+      "packPath": "font-packs/cjk/LXGWWenKaiScreen.woff2",
       "source": "https://github.com/lxgw/LxgwWenKai-Screen/releases/download/v1.522/LXGWWenKaiScreen.ttf",
       "sourceSha256": "cd1a6fa39c4ea42fd8f4e289945789b0e510cf7016435640f8893cdad9b220f3",
       "sha256": "0df865c564cfad8f2117c216fe5b96f37aa1290f269f21721e215321fb29f6c3",
@@ -267,6 +275,7 @@
     },
     {
       "file": "SourceSerif4-Regular.woff2",
+      "tier": "bundled",
       "source": "https://raw.githubusercontent.com/adobe-fonts/source-serif/4.005R/VAR/SourceSerif4Variable-Roman.otf",
       "sourceSha256": "867b73c6a954a4a64616906d179f94572a748790a1d022ebeeff07f56ea0221a",
       "sha256": "5d97133aa4fa0374ae119aac327f8d308a45f2d11063abfe126d1502ef430c6e",
@@ -324,6 +333,7 @@
     },
     {
       "file": "SourceSerif4-Italic.woff2",
+      "tier": "bundled",
       "source": "https://raw.githubusercontent.com/adobe-fonts/source-serif/4.005R/VAR/SourceSerif4Variable-Italic.otf",
       "sourceSha256": "68220a94535e9cffb9b7d844140583ac2a3195eabdd4890b15f83272c8bfcfe4",
       "sha256": "b1cee92835aecf0bb77a65ec7f16c0009ba516b9d9329bb243e61a456f53ea60",

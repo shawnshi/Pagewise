@@ -127,11 +127,11 @@ private val nativeEinkLight =
     )
 private val nativeEinkDark =
     NativeEinkPalette(
-        0xFF000000.toInt(),
-        0xFF222222.toInt(),
+        0xFF181818.toInt(),
+        0xFF262626.toInt(),
         0xFFFFFFFF.toInt(),
         0xFF555555.toInt(),
-        0xFFEEEEEE.toInt(),
+        0xFFEAEAEA.toInt(),
         0xFFCCCCCC.toInt(),
         0xFF999999.toInt(),
         0xFF333333.toInt(),

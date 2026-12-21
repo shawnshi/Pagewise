@@ -1,6 +1,7 @@
 # Font and license SHA-256 receipts describe the exact vendored resource bytes.
 # Preserve them across Windows autocrlf checkouts and application packaging.
 reader/public/fonts/*.woff2 -text
+reader/font-packs/cjk/*.woff2 -text
 # Upstream license text is verbatim, including intentional trailing spaces.
 reader/public/fonts/*-OFL.txt -text -whitespace
 reader/public/fonts/*-LICENSE.txt -text -whitespace

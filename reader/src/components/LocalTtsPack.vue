@@ -112,6 +112,6 @@ async function retry() {
   display: block;
   height: 100%;
   background: var(--brand);
-  transition: width 0.3s ease;
+  transition: none;
 }
 </style>

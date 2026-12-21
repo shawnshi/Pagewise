@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync, writeFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, delimiter } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { prepareAndroidProject } from './prepare-android-project.mjs'
+import { compile, runJvm, emit } from './native-import-test-tools.mjs'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { registerHooks } from 'node:module'
@@ -193,7 +194,9 @@ test('full Android prepare upgrades project-only Kotlin/DSL/dependencies atomica
     assert.deepEqual(snapshot(project), before, 'rollback restores existing bytes and removes new Kotlin/dependency/adapter outputs')
     prepareAndroidProject(base)
     assert.match(readFileSync(join(project, 'build.gradle.kts'), 'utf8'), /kotlin-gradle-plugin:2\.4\.20/)
-    assert.match(readFileSync(join(project, 'app/native-import.gradle.kts'), 'utf8'), /pdfiumandroid:1\.0\.35/)
+    const deps = readFileSync(join(project, 'app/native-import.gradle.kts'), 'utf8')
+    assert.doesNotMatch(deps, /pdfiumandroid/)
+    assert.match(deps, /androidx\.recyclerview:recyclerview:1\.2\.1/)
     for (const name of names) {
       const adapted = readFileSync(join(project, 'native-gradle', name + '.gradle.kts'), 'utf8')
       assert.match(adapted, /JvmTarget.JVM_1_8/); assert.doesNotMatch(adapted, /kotlinOptions/)
@@ -261,4 +264,78 @@ test('actual folder manager delegates enumeration/parsing/covers/commits to nati
   assert.ok(reads >= before + 2, 'must read actual storage even if native replied with failure')
   assert.equal(manager.status.value.state, 'error')
   assert.ok(manager.status.value.generation > generation)
+})
+
+test('NativePdfInfoParser parses ASCII Info, UTF-16BE hex, escaped parens, XMP fallback and corrupt PDFs on JVM', { timeout: 90000 }, () => {
+  const out = mkdtempSync(join(tmpdir(), 'pagewise-pdf-info-'))
+  try {
+    const parserSrc = join(fileURLToPath(new URL('..', import.meta.url)), 'src-tauri/android/NativePdfInfoParser.kt')
+    const harness = emit(out, 'PdfInfoHarness.kt', `package io.pagewise.reader
+import java.io.File
+
+private fun buildClassicPdf(infoDict: String): ByteArray {
+  val buf = StringBuilder()
+  buf.append("%PDF-1.4\\n")
+  val off1 = buf.length
+  buf.append("1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n")
+  val off2 = buf.length
+  buf.append("2 0 obj\\n<< /Type /Pages /Kids [] /Count 0 >>\\nendobj\\n")
+  val off3 = buf.length
+  buf.append("3 0 obj\\n").append(infoDict).append("\\nendobj\\n")
+  val xrefPos = buf.length
+  buf.append("xref\\n0 4\\n")
+  buf.append("0000000000 65535 f \\n")
+  buf.append(String.format("%010d 00000 n \\n", off1))
+  buf.append(String.format("%010d 00000 n \\n", off2))
+  buf.append(String.format("%010d 00000 n \\n", off3))
+  buf.append("trailer\\n<< /Size 4 /Root 1 0 R /Info 3 0 R >>\\nstartxref\\n").append(xrefPos).append("\\n%%EOF\\n")
+  return buf.toString().toByteArray(Charsets.ISO_8859_1)
+}
+
+private fun utf16BeHex(s: String): String {
+  val bytes = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + s.toByteArray(Charsets.UTF_16BE)
+  return "<" + bytes.joinToString("") { String.format("%02X", it.toInt() and 0xFF) } + ">"
+}
+
+fun main(args: Array<String>) {
+  val dir = File(args[0])
+
+  val f1 = File(dir, "ascii.pdf")
+  f1.writeBytes(buildClassicPdf("<< /Title (Clean Architecture) /Author (Robert Martin) >>"))
+  val r1 = NativePdfInfoParser.parseMetadata(f1, "fallback1")
+  check(r1 == ("Clean Architecture" to "Robert Martin")) { "ascii failed: $r1" }
+
+  val f2 = File(dir, "utf16.pdf")
+  f2.writeBytes(buildClassicPdf("<< /Title " + utf16BeHex("阅读的力量") + " /Author " + utf16BeHex("师成") + " >>"))
+  val r2 = NativePdfInfoParser.parseMetadata(f2, "fallback2")
+  check(r2 == ("阅读的力量" to "师成")) { "utf16 failed: $r2" }
+
+  val f3 = File(dir, "escaped.pdf")
+  f3.writeBytes(buildClassicPdf("<< /Title (A \\\\(Guide\\\\) to (Nested)\\\\040Books) /Author (Doe\\\\, J.) >>"))
+  val r3 = NativePdfInfoParser.parseMetadata(f3, "fallback3")
+  check(r3.first == "A (Guide) to (Nested) Books") { "escaped title failed: $r3" }
+
+  val f4 = File(dir, "xmp.pdf")
+  val xmp = "%PDF-1.7\\n1 0 obj << /Type /Catalog >> endobj\\n<x:xmpmeta><rdf:RDF><rdf:Description>" +
+    "<dc:title><rdf:Alt><rdf:li xml:lang=\\"x-default\\">AI &amp; Hospitals</rdf:li></rdf:Alt></dc:title>" +
+    "<dc:creator><rdf:Seq><rdf:li>Shawn &lt;Shi&gt;</rdf:li></rdf:Seq></dc:creator>" +
+    "</rdf:Description></rdf:RDF></x:xmpmeta>\\n%%EOF\\n"
+  f4.writeBytes(xmp.toByteArray(Charsets.UTF_8))
+  val r4 = NativePdfInfoParser.parseMetadata(f4, "fallback4")
+  check(r4 == ("AI & Hospitals" to "Shawn <Shi>")) { "xmp failed: $r4" }
+
+  val f5 = File(dir, "corrupt.pdf")
+  f5.writeBytes("NOT A PDF AT ALL".toByteArray(Charsets.UTF_8))
+  val r5 = NativePdfInfoParser.parseMetadata(f5, "Fallback Title")
+  check(r5 == ("Fallback Title" to "")) { "corrupt failed: $r5" }
+
+  println("PDF_INFO_OK")
+}
+`)
+    const cp = compile(out, [parserSrc, harness])
+    const stdout = runJvm(out, 'pdf-info-parser', ['-cp', cp, 'io.pagewise.reader.PdfInfoHarnessKt', out])
+    assert.match(stdout, /PDF_INFO_OK/)
+  } finally {
+    rmSync(out, { recursive: true, force: true })
+  }
 })
