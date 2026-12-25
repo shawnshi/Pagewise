@@ -1,6 +1,8 @@
 #[cfg(not(target_os = "android"))]
 compile_error!("Pagewise supports Android only");
 
+#[cfg(target_os = "android")]
+mod book_stream;
 mod edge_tts;
 mod export_file;
 mod fonts;
@@ -137,7 +139,10 @@ mod tests {
 #[cfg(target_os = "android")]
 #[tauri::mobile_entry_point]
 pub fn run() {
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("pagewise-book", |ctx, req, responder| {
+            book_stream::handle_book_stream_request(ctx.app_handle().clone(), req, responder);
+        });
 
     let app = builder
         .manage(OpenFilesState::default())
@@ -151,6 +156,7 @@ pub fn run() {
             monitored_folder::monitored_file_job,
             native_pages::native_state,
             native_pages::native_page,
+            native_pages::native_library_command,
             export_file::begin_export,
             export_file::append_export,
             export_file::write_export,
@@ -160,6 +166,8 @@ pub fn run() {
             export_file::publish_import_file,
             export_file::delete_import_file,
             monitored_folder::watch_monitored_folder,
+            monitored_folder::stat_monitored_file,
+            monitored_folder::read_monitored_range,
             edge_tts::edge_tts_synthesize,
             system_tts::system_tts_available,
             system_tts::system_tts_speak,

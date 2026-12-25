@@ -105,4 +105,52 @@ class NativeStatePlugin(
             invoke.reject("busy", "busy")
         }
     }
+
+    @Command
+    fun library(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val command = args.optString("command")
+        if (command !in ALLOWED_LIBRARY_COMMANDS) {
+            invoke.reject("unsupported_command", "unsupported_command")
+            return
+        }
+        val payload = args.optJSONObject("payload") ?: JSONObject()
+        val context = activity.applicationContext
+        try {
+            executor.execute {
+                try {
+                    val located =
+                        context
+                            .getSharedPreferences(
+                                "pagewise-native-state-location",
+                                android.content.Context.MODE_PRIVATE,
+                            ).getString("root", null)
+                    val root = located.orEmpty()
+                    val directory = if (root.isEmpty()) context.dataDir else java.io.File(root)
+                    val result =
+                        CanonicalDatabase.protect(CanonicalDatabase.resolveDatabaseFile(directory)) {
+                            NativeLibraryRepository(context).use { it.command(command, payload) }
+                        }
+                    invoke.resolve(JSObject(result.toString()))
+                } catch (error: Exception) {
+                    val code =
+                        if (error is CanonicalDatabaseFailure) {
+                            error.code
+                        } else if (error is NativeStateFailure) {
+                            error.code
+                        } else if (error is org.json.JSONException) {
+                            "invalid_payload"
+                        } else {
+                            "native_library_error"
+                        }
+                    invoke.reject(code, code)
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            invoke.reject("busy", "busy")
+        }
+    }
 }
+
+private val ALLOWED_LIBRARY_COMMANDS =
+    setOf("searchKnowledge", "aiArtifactList", "aiArtifactSave", "aiArtifactDelete")

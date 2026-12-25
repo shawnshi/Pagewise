@@ -13,7 +13,6 @@
  * 研究显示这两种做法都不能让大多数人读得更快 (reading-modes.md §2.2), 界面上如实说明。
  */
 import { segmentZh, segmentZhIcu, type Seg, type ZhLexicon } from './zhSegment.ts'
-import { ZH_MERGE_LIST } from './zhMergeWords.ts'
 
 const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const HAN_RE = /\p{Script=Han}/u
@@ -23,10 +22,20 @@ const LATIN_LETTER_RE = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]/u
 const LATIN_LETTER_G_RE = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]/gu
 
 /**
- * 词表下载完之前的回退合并表: 2,617 个三四字常用词 (jieba 词典 ∩ DeepSeek-R1 词元), 由 scripts/build-zh-lexicon.mjs 生成。
- * ICU 常把「图书馆」「新能源」「公交车」切开, 相邻片段拼起来正好是表里的词就合并。
+ * 词表下载完之前的回退合并表 (D2.3 懒加载): 首次调用时动态 import `./zhMergeWords.ts`, 避免冷启动打包进主 chunk。
  */
-export const ZH_MERGE_WORDS: ReadonlySet<string> = new Set(ZH_MERGE_LIST.split(' '))
+export const ZH_MERGE_WORDS: Set<string> = new Set()
+let zhMergePromise: Promise<ReadonlySet<string>> | null = null
+export function loadZhMergeWords(): Promise<ReadonlySet<string>> {
+  if (ZH_MERGE_WORDS.size) return Promise.resolve(ZH_MERGE_WORDS)
+  zhMergePromise ??= import('./zhMergeWords.ts').then(mod => {
+    for (const w of mod.ZH_MERGE_LIST.split(' ')) {
+      if (w) ZH_MERGE_WORDS.add(w)
+    }
+    return ZH_MERGE_WORDS
+  }).catch(() => ZH_MERGE_WORDS)
+  return zhMergePromise
+}
 
 /** 词首保留几个字母 (参照常见注视长度表): 1–3 个字母保留 1 个, 更长的保留约 40% */
 export function headLength(letters: number): number {
@@ -92,6 +101,7 @@ export function usesZhLexicon(text: string, lang = 'zh'): boolean {
 /** 中文段落: 按词表 (或回退) 切分后着色 */
 function chineseSpans(text: string, lang: string, style: 'auto' | 'alternate' | 'fixation', opts: GuideOptions, parity: number) {
   const out: GuideSpans = { alt: [], tail: [] }
+  if (!opts.lexicon && !opts.merge && !ZH_MERGE_WORDS.size) void loadZhMergeWords()
   const segs: Seg[] = opts.lexicon
     ? segmentZh(text, opts.lexicon)
     : segmentZhIcu(text, opts.merge ?? ZH_MERGE_WORDS, segmenter(lang || 'zh', 'word'))

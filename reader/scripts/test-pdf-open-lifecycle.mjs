@@ -17,7 +17,7 @@ function compile(node, context) {
 function fixture(options = {}) {
   const metrics = { saved: [], navigated: [], closed: 0, openCalls: 0, observers: 0, disconnected: 0, viewport: 0, layouts: 0, errors: [], rendered: 0 }
   const stored = { location: '80', progress: .8 }
-  const doc = { pages: Array.from({ length: 100 }, () => ({ w: 612, h: 792 })), close: () => { metrics.closed++ } }
+  const doc = { pageCount: 100, pageDims: Array.from({ length: 100 }, () => ({ w: 612, h: 792 })), title: '', author: '', pdfVersion: '1.7', info: {} }
   const opened = deferred(), fileRead = deferred(), renderStarted = deferred()
   const timerQueue = new Map(); let timerId = 0
   const context = vm.createContext({
@@ -27,9 +27,18 @@ function fixture(options = {}) {
     document: { addEventListener() {}, removeEventListener() {}, visibilityState: 'visible' },
     TextDecoder, Blob, Uint8Array, ArrayBuffer,
     console: { error: (...args) => metrics.errors.push(String(args[0])) },
-    t: key => key, toast() {}, handleKeydown() {}, onFullscreenChange() {}, isTauri: () => false,
-    settings: { pdf: { renderer: 'pdfium', layout: 'original' } },
-    PdfiumDoc: { open: async () => { metrics.openCalls++; opened.resolve(); return options.open ?? doc } },
+    t: key => key, toast() {}, handleKeydown() {}, onFullscreenChange() {}, onPdfViewportResize() {}, isTauri: () => false,
+    onyxNativeAccelerator: { consumeReadingCheckpoint: () => null, bindHardwarePageTurn: () => () => {} },
+    resolvePdfRouteTargetPage: () => null,
+    syncPdfSleepCoverIfEnabled() {},
+    route: { query: {} },
+    settings: { pdf: { renderer: 'mupdf', layout: 'original' }, readingMode: { eink: { enabled: false } } },
+    endRecommendationsDialog: ref(null),
+    pdfNoteDraftSaver: { flush() {} },
+    probeBookStreamSize: async () => null,
+    RangeBackedFile: class {},
+    pdfDocOpen: false, pdfMetaInfo: {},
+    pageTextCache: new Map(), pageTextInflight: new Map(),
     getStorage: async () => ({
       getBook: async () => ({ format: 'pdf', location: stored.location }),
       listAnnotations: async () => [],
@@ -55,7 +64,10 @@ function fixture(options = {}) {
     panDrag: null, onDragMove() {}, onDragUp() {}, onPanMove() {}, onPanUp() {}, onScroll() {},
     pdm: null, sourcePdfBlob: null, nativeSpeechBlob: null,
     rasterClient: null, bitmapCache: { clear() {} }, prefetchQueue: [],
-    PdfRasterClient: class { close() {} },
+    PdfRasterClient: class {
+      async getMeta() { metrics.openCalls++; opened.resolve(); return options.open ?? doc }
+      close() { metrics.closed++ }
+    },
     nativeSpeech: { attached: false, detach() {} }, isNativeSystemTts: () => false, ttsState: ref('stopped'),
     saveTimer: undefined, settleTimer: undefined, resizeTimer: undefined, wheelPageReset: undefined, pdfSearchTimer: undefined,
     progressWrite: Promise.resolve(), progressErrorShown: false, lastSavedProgress: '',

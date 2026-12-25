@@ -3,14 +3,14 @@
    offline packs and fall back to zero-404 local system faces until installed. */
 @font-face {
   font-family: "PW Source Han Serif";
-  src: local("Source Han Serif SC"), local("Noto Serif CJK SC"), local("Songti SC"), local("SimSun"), local("STSong"), local("serif");
+  src: local("Source Han Serif SC"), local("Noto Serif CJK SC"), local("Songti SC"), local("SimSun"), local("STSong"), local("Noto Serif"), local("Roboto");
   font-style: normal;
   font-weight: 250 900;
   font-display: swap;
 }
 @font-face {
   font-family: "PW Source Han Sans";
-  src: local("Source Han Sans SC"), local("Noto Sans CJK SC"), local("PingFang SC"), local("Microsoft YaHei"), local("Droid Sans Fallback"), local("sans-serif");
+  src: local("Source Han Sans SC"), local("Noto Sans CJK SC"), local("PingFang SC"), local("Microsoft YaHei"), local("Droid Sans Fallback"), local("Roboto");
   font-style: normal;
   font-weight: 250 900;
   font-display: swap;
@@ -65,7 +65,7 @@
 }
 @font-face {
   font-family: "PW WenKai Screen";
-  src: local("LXGW WenKai Screen"), local("LXGW WenKai"), local("Kaiti SC"), local("KaiTi"), local("STKaiti"), local("serif");
+  src: local("LXGW WenKai Screen"), local("LXGW WenKai"), local("FZKai-Z03"), local("Kaiti SC"), local("KaiTi"), local("STKaiti"), local("Noto Serif CJK SC"), local("Noto Sans CJK SC"), local("Droid Sans Fallback"), local("Noto Serif"), local("Roboto");
   font-style: normal;
   font-weight: 400;
   font-display: swap;

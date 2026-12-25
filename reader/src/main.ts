@@ -45,7 +45,7 @@ if (typeof document !== 'undefined') {
     clearPressed()
     activePressedEl = target
     target.classList.add('is-pressed')
-    onyxEpd.pulsePressA2()
+    onyxEpd.pulsePressRect(target, 'du')
   }, { capture: true, passive: true })
   document.addEventListener('pointerup', clearPressed, { capture: true, passive: true })
   document.addEventListener('pointercancel', clearPressed, { capture: true, passive: true })

@@ -181,6 +181,12 @@ internal object NativeUi {
             )
             this.background = actionable(context, background)
             setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 6))
+            setOnTouchListener { v, event ->
+                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                    (v.context as? MainActivity)?.pulseViewDirtyRect(v, "du")
+                }
+                false
+            }
             setOnClickListener { click() }
         }
 
@@ -429,6 +435,12 @@ internal object NativeUi {
             minimumWidth = dp(context, 48)
             minimumHeight = dp(context, 48)
             layoutParams = LinearLayout.LayoutParams(dp(context, 48), dp(context, 48))
+            setOnTouchListener { v, event ->
+                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                    (v.context as? MainActivity)?.pulseViewDirtyRect(v, "du")
+                }
+                false
+            }
             setOnClickListener { click() }
         }
 
@@ -524,6 +536,12 @@ internal object NativeUi {
                 },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
             )
+            setOnTouchListener { v, event ->
+                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                    (v.context as? MainActivity)?.pulseViewDirtyRect(v, "du")
+                }
+                false
+            }
             setOnClickListener { click() }
         }
 

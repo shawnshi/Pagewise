@@ -16,7 +16,8 @@ import {
   segmentZhIcu,
   splitRuns,
 } from '../src/services/readingModes/zhSegment.ts'
-import { ZH_MERGE_WORDS, guideSpans, usesZhLexicon } from '../src/services/readingModes/wordGuide.ts'
+import { ZH_MERGE_WORDS, guideSpans, loadZhMergeWords, usesZhLexicon } from '../src/services/readingModes/wordGuide.ts'
+await loadZhMergeWords()
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const LEXICON_PATH = join(ROOT, 'src/data/zh-lexicon.txt')

@@ -125,7 +125,7 @@ test('retired public services/components/commands are absent; reader adaptations
   assert.match(bibliography, /const title = await readTextTitle\(file, file\.name, format as 'txt' \| 'md'\)/)
   const pdf = await source('../src/views/PdfReaderView.vue')
   assert.doesNotMatch(pdf, /meta\.value\?\.kind|SEL_PROMPT|openRight|runTranslateFor|cachedTranslation|paperTranslate|paper\.(setupHint|translateFailed|translating)|\/papers|\/read-paper\//)
-  for (const contract of ['PdfiumDoc.open', 'PdfRasterClient', 'library.saveProgress', 'storage.listAnnotations', 'decodeLoc', 'pdfSearchResults', 'zoomStep']) assert.ok(pdf.includes(contract), contract)
+  for (const contract of ['rasterClient.getMeta', 'PdfRasterClient', 'library.saveProgress', 'storage.listAnnotations', 'decodeLoc', 'pdfSearchResults', 'zoomStep']) assert.ok(pdf.includes(contract), contract)
   assert.match(pdf, /kind: 'book'/)
 })
 
@@ -161,7 +161,7 @@ import { useLibrary } from '/src/stores/library.ts';
 import '/src/styles/main.css';
 const pinia = createPinia(); setActivePinia(pinia);
 const settings = useSettings(); settings.language='en'; settings.reader.portraitScroll=false;
-settings.pdf.mode='paged'; settings.pdf.spreadMode='single'; settings.pdf.renderer=new URL(location.href).searchParams.get('renderer') || 'pdfium';
+settings.pdf.mode='paged'; settings.pdf.spreadMode='single'; settings.pdf.renderer='mupdf';
 const storage = await getStorage();
 const bytes = Uint8Array.from(atob('${syntheticPdf()}'), c => c.charCodeAt(0));
 const id = await storage.addBook({ title:'Synthetic PDF', author:'Fixture', format:'pdf', fileName:'synthetic.pdf', tags:[], kind:'paper', addedAt:1, location:'2', progress:2/3 }, new Blob([bytes], {type:'application/pdf'}));
@@ -174,7 +174,7 @@ createApp({render:()=>h(RouterView,{key:router.currentRoute.value.path})}).use(p
 </script></body></html>`
 
 const selectedPdfRenderer = process.env.PAGEWISE_TEST_PDF_RENDERER
-const pdfCaseName = selectedPdfRenderer === 'mupdf' ? 'MuPDF only' : 'both PDF engines'
+const pdfCaseName = 'unified MuPDF worker'
 test(`synthetic browser: ${pdfCaseName}, legacy progress/annotations, controls, TXT/Markdown adaptation`, { timeout: 120_000 }, async () => {
   assert.ok(selectedPdfRenderer === undefined || selectedPdfRenderer === 'mupdf', 'Only the explicit MuPDF-only selection or default both-engine coverage is supported')
   const { createServer, normalizePath } = await import('./vite-isolated.mjs')
@@ -207,7 +207,7 @@ test(`synthetic browser: ${pdfCaseName}, legacy progress/annotations, controls, 
     const origin = `http://127.0.0.1:${server.httpServer.address().port}`
     browser = await chromium.launch({ executablePath, headless: true })
     console.log(`browser: ${browser.version()}, fresh contexts, localhost only`)
-    for (const renderer of selectedPdfRenderer === 'mupdf' ? ['mupdf'] : ['pdfium', 'mupdf']) {
+    for (const renderer of ['mupdf']) {
       const context = await browser.newContext({ viewport: { width: 992, height: 1200 }, reducedMotion: 'reduce', serviceWorkers: 'block' })
       const errors = []
       const external = []

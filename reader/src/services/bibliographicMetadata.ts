@@ -45,22 +45,55 @@ export async function readBookMetadata(file: File, format: BookFormat | null = d
     }
   }
   if (format === 'pdf') {
-    const { PdfiumDoc } = await import('./pdfium')
-    const doc = await PdfiumDoc.open(await file.arrayBuffer())
+    const { initMupdf } = await import('./mupdf')
+    const mupdf = await initMupdf()
+    const doc = mupdf.Document.openDocument(await file.arrayBuffer(), 'application/pdf')
     try {
       let cover: Blob | undefined
-      if (doc.pages[0]) {
-        const img = doc.render(0, 0.6)
-        const canvas = document.createElement('canvas')
-        canvas.width = img.width
-        canvas.height = img.height
-        canvas.getContext('2d')!.putImageData(img, 0, 0)
-        cover = await new Promise<Blob | undefined>(resolve =>
-          canvas.toBlob(b => resolve(b ?? undefined), 'image/jpeg', 0.8))
+      if (doc.countPages() > 0) {
+        const page = doc.loadPage(0)
+        let pixmap: ReturnType<typeof page.toPixmap> | undefined
+        try {
+          const b = page.getBounds()
+          const bw = Math.max(1, b[2] - b[0])
+          const bh = Math.max(1, b[3] - b[1])
+          const scale = 0.6
+          const w = Math.max(1, Math.round(bw * scale))
+          const h = Math.max(1, Math.round(bh * scale))
+          const ctm = mupdf.Matrix.concat(mupdf.Matrix.translate(-b[0], -b[1]), mupdf.Matrix.scale(w / bw, h / bh))
+          pixmap = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [0, 0, w, h], true)
+          pixmap.clear(255)
+          const device = new mupdf.DrawDevice(mupdf.Matrix.identity, pixmap)
+          try {
+            page.run(device, ctm)
+            device.close()
+          } finally {
+            device.destroy()
+          }
+          const pixels = pixmap.getPixels()
+          const rgba = new Uint8ClampedArray(pixels.buffer as ArrayBuffer, pixels.byteOffset, pixels.byteLength)
+          const img = new ImageData(new Uint8ClampedArray(rgba), w, h)
+          const canvas = document.createElement('canvas')
+          canvas.width = w
+          canvas.height = h
+          canvas.getContext('2d')!.putImageData(img, 0, 0)
+          cover = await new Promise<Blob | undefined>(resolve =>
+            canvas.toBlob(blob => resolve(blob ?? undefined), 'image/jpeg', 0.8))
+        } finally {
+          pixmap?.destroy()
+          page.destroy()
+        }
       }
       // PDF CreationDate is a file creation timestamp, not a publication date.
-      return { ...base, title: doc.meta('Title') || base.title, author: doc.meta('Author'), cover }
-    } finally { doc.close() }
+      return {
+        ...base,
+        title: doc.getMetaData('info:Title') || base.title,
+        author: doc.getMetaData('info:Author') || '',
+        cover,
+      }
+    } finally {
+      doc.destroy()
+    }
   }
   if (isTextLike(format)) {
     const { readTextTitle } = await import('./textToEpub')

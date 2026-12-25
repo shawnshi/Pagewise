@@ -632,8 +632,8 @@ internal class NativeSettingsPageLayout(
             } else {
                 MeasureSpec.getSize(heightMeasureSpec)
             }
-        // The controller keeps 24dp insets on either side of the 960dp window breakpoint.
-        wide = width >= NativeUi.dp(context, 912)
+        // Lowered to 640dp (D4) so 10.3" E-Ink tablets show persistent two-pane navigation.
+        wide = width >= NativeUi.dp(context, 640)
         onWideChanged?.invoke(wide)
         navigation.visibility = if (wide || directory) View.VISIBLE else View.GONE
         content.visibility = if (wide || !directory) View.VISIBLE else View.GONE

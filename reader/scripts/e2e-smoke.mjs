@@ -417,16 +417,12 @@ await step('翻页 PDF 支持 Ctrl/Cmd+F 搜索与结果导航', async () => {
   await page.waitForSelector('.pdf-search', { state: 'detached', timeout: 3000 })
 })
 
-await step('PDF 渲染引擎可切换为 PDFium', async () => {
-  await page.goto('http://localhost:4173/#/settings', { waitUntil: 'networkidle' })
-  const reading = page.locator('.section').filter({ hasText: '阅读偏好' })
-  await reading.getByRole('button', { name: 'PDFium', exact: true }).click()
-  await page.waitForTimeout(400)
+await step('PDF 渲染引擎统一为 MuPDF', async () => {
   await page.goto('http://localhost:4173/#/library', { waitUntil: 'networkidle' })
   await page.click('.book-card:has-text("test-doc")')
   await page.waitForSelector('.p-holder canvas', { timeout: 15000 })
   const renderer = await page.locator('.p-holder canvas').first().getAttribute('data-renderer')
-  if (renderer !== 'pdfium') throw new Error(`PDFium 渲染引擎未启用: ${renderer || 'unknown'}`)
+  if (renderer !== 'mupdf') throw new Error(`MuPDF 渲染引擎未启用: ${renderer || 'unknown'}`)
 })
 
 await step('PDF 已移除流式阅读入口', async () => {

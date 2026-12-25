@@ -772,7 +772,7 @@ input[type='range'] {
   --brand: #000000; --brand-hover: #444444; --brand-active: #000000;
   --brand-light: #dddddd; --brand-soft: #eeeeee; --on-brand: #ffffff;
   --danger: #000000; --danger-soft: #eeeeee; --success: #000000; --success-soft: #eeeeee;
-  --warning: #000000; --warning-soft: #eeeeee; --overlay: #ffffff;
+  --warning: #000000; --warning-soft: #eeeeee; --overlay: transparent;
   --annotation-bg: #dddddd;
   --radius: 0px; --radius-sm: 0px; --radius-lg: 0px; --radius-xl: 2px;
   --control-h: var(--eink-hit-target-min, 48px); --control-h-sm: var(--eink-hit-target-min, 48px);
@@ -789,8 +789,13 @@ input[type='range'] {
   --brand: #ffffff; --brand-hover: #cccccc; --brand-active: #ffffff;
   --brand-light: #333333; --brand-soft: #262626; --on-brand: #181818;
   --danger: #ffffff; --danger-soft: #262626; --success: #ffffff; --success-soft: #262626;
-  --warning: #ffffff; --warning-soft: #262626; --overlay: rgba(24, 24, 24, 0.55);
+  --warning: #ffffff; --warning-soft: #262626; --overlay: transparent;
   --annotation-bg: #333333;
+}
+.pagewise-eink :is(.modal, .dialog, .sheet, [role="dialog"]),
+.lr-eink :is(.modal, .dialog, .sheet, [role="dialog"]) {
+  border: 2px solid var(--border-strong) !important;
+  box-shadow: none !important;
 }
 .eink-hit-target {
   min-inline-size: var(--eink-hit-target-min, 48px);

@@ -303,8 +303,8 @@ export interface ReaderPrefs {
 }
 
 export interface PdfPrefs {
-  /** 可见页面位图渲染引擎；文字几何与交互仍由 PDFium 提供 */
-  renderer: 'mupdf' | 'pdfium'
+  /** Route P1: 统一由单 Worker MuPDF 引擎提供位图、文本几何、链接、目录、搜索与批注导出 */
+  renderer: 'mupdf'
   /** original: 保留版式；reflow 仅用于兼容旧设置，产品入口已移除 */
   layout: 'original' | 'reflow'
   /** paged: 整页翻页；scroll: 连续滚动（默认） */
@@ -763,6 +763,8 @@ export function normalizeLegacySettings(raw: string | null, strict = true): Sett
     merged.pagewiseCompanion.level = normalizeLevel(merged.pagewiseCompanion.level)
     // 基础版「标什么」: 新增字段, 已有存档保持原来的词与词 (新安装默认重点词); 不需要升版本
     merged.readingMode.wordGuide.mark = savedBasicMark(saved.readingMode?.wordGuide?.mark)
+    // Route P1: @embedpdf/pdfium retired; coerce legacy 'pdfium' preference to unified 'mupdf'.
+    merged.pdf.renderer = 'mupdf'
     merged.version = SETTINGS_VERSION
     return merged
 }
@@ -862,16 +864,30 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
     return controller.onError ? queue.catch(error => controller.onError!(error)) : queue
   }
   let pendingSyncObserve = false
+  let observeTimer: ReturnType<typeof setTimeout> | undefined
   const drainObserved = () => {
+    clearTimeout(observeTimer)
+    observeTimer = undefined
     if (!pendingSyncObserve) return
     pendingSyncObserve = false
     if (!applying) void observe()
   }
-  const subscribe = () => watch(() => owner.$state, () => {
-    if (applying || pendingSyncObserve) return
-    pendingSyncObserve = true
-    queueMicrotask(drainObserved)
-  }, { deep: true, flush: 'sync' })
+  const subscribe = () => {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') drainObserved()
+      })
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', drainObserved)
+    }
+    return watch(() => owner.$state, () => {
+      if (applying) return
+      pendingSyncObserve = true
+      clearTimeout(observeTimer)
+      observeTimer = setTimeout(drainObserved, 250)
+    }, { deep: true, flush: 'sync' })
+  }
   let stopWatch: (() => void) | null = subscribe()
   const retryable = (draft: SettingsDraft) => !!draft.intent || draft.patches.every(p =>
     p.after.present && (p.after.value === null || typeof p.after.value !== 'object') &&

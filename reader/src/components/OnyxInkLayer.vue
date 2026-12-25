@@ -271,10 +271,12 @@ function commitPoints(rawPoints: OnyxTouchPointCss[], kind: 'stroke' | 'erase', 
 
   if (kind === 'erase' || tool.value === 'eraser') {
     const { remaining, removedIds } = eraseIntersectingStrokes(strokes.value, normPoints)
+    erasingIds.value = new Set()
     if (removedIds.length > 0) {
       pushUndoSnapshot(strokes.value)
       strokes.value = remaining
       persistCurrentStrokes()
+      onyxEpd.clearScribbleRawOverlay()
       scheduleRegalRepaint()
     }
     return
@@ -523,6 +525,14 @@ onMounted(() => {
   unsubscribeNative = onyxScribble.subscribe(ev => {
     if (!props.enabled || props.modalOpen) return
     if (!ev.points.length || !pointInRect(ev.points[0], currentLimitRect())) return
+    if (ev.kind === 'erase-move') {
+      const rect = currentLimitRect()
+      if (!rect || !strokes.value.length) return
+      const normPoints = normalizePointsToRect(ev.points, rect)
+      const hitIds = findIntersectingStrokeIds(strokes.value, normPoints)
+      erasingIds.value = hitIds
+      return
+    }
     commitPoints(ev.points, ev.kind, ev.width)
   })
   if (typeof window !== 'undefined') {

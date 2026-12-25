@@ -42,6 +42,8 @@ internal class NativeLibraryRepository(
                 database.execSQL("CREATE INDEX IF NOT EXISTS idx_books_source_ref ON books(source_ref)")
                 database.execSQL("CREATE INDEX IF NOT EXISTS idx_annotations_book_created ON annotations(book_id, created_at DESC)")
             }
+            ensureAdditiveSchema()
+            ensureFtsIndexes()
             for ((table, fields) in SCHEMA) {
                 val info = rows("PRAGMA table_info($table)")
                 if (!info.map { it["name"] }.containsAll(fields)) fail("library_schema_mismatch")
@@ -102,6 +104,172 @@ internal class NativeLibraryRepository(
 
     @Volatile
     private var readyVerified = false
+    @Volatile
+    private var booksFtsMode: String = "none"
+    @Volatile
+    private var annotationsFtsMode: String = "none"
+    @Volatile
+    private var knowledgeFtsMode: String = "none"
+    private val selectionTokens = LinkedHashMap<String, Pair<List<String>, Long>>()
+
+    private fun ensureAdditiveSchema() {
+        runCatching {
+            val cols = rows("PRAGMA table_info(books)").map { it["name"] }.toSet()
+            if ("hidden_at" !in cols) {
+                database.execSQL("ALTER TABLE books ADD COLUMN hidden_at INTEGER")
+            }
+        }
+        runCatching {
+            database.execSQL(
+                "CREATE TABLE IF NOT EXISTS native_core_kv (" +
+                    "key TEXT PRIMARY KEY, " +
+                    "json TEXT NOT NULL)",
+            )
+            database.execSQL(
+                "CREATE TABLE IF NOT EXISTS ai_artifacts (" +
+                    "id TEXT PRIMARY KEY, " +
+                    "book_id TEXT NOT NULL, " +
+                    "kind TEXT NOT NULL, " +
+                    "scope_key TEXT NOT NULL, " +
+                    "title TEXT NOT NULL DEFAULT '', " +
+                    "content TEXT NOT NULL, " +
+                    "citations_json TEXT NOT NULL DEFAULT '[]', " +
+                    "created_at INTEGER NOT NULL, " +
+                    "updated_at INTEGER NOT NULL)",
+            )
+            database.execSQL("CREATE INDEX IF NOT EXISTS idx_ai_artifacts_book ON ai_artifacts(book_id, updated_at DESC)")
+        }
+    }
+
+    private fun ensureFtsIndexes() {
+        if (fts5Probed && !fts5Supported) {
+            booksFtsMode = "none"
+            annotationsFtsMode = "none"
+            knowledgeFtsMode = "none"
+            return
+        }
+        val (booksMode, booksCreated) =
+            tryCreateFts(
+                table = "books_fts",
+                trigramSql = "CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(title, author, tags, publisher, content='books', content_rowid='rowid', tokenize='trigram')",
+                unicodeSql = "CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(title, author, tags, publisher, content='books', content_rowid='rowid', tokenize='unicode61')",
+            )
+        booksFtsMode = booksMode
+        if (booksFtsMode == "none") {
+            fts5Supported = false
+            fts5Probed = true
+            annotationsFtsMode = "none"
+            knowledgeFtsMode = "none"
+            return
+        }
+        fts5Supported = true
+        fts5Probed = true
+        if (booksFtsMode != "none") {
+            runCatching {
+                if (booksCreated) {
+                    database.execSQL("INSERT INTO books_fts(books_fts) VALUES('rebuild')")
+                }
+                database.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS books_fts_ai AFTER INSERT ON books BEGIN " +
+                        "INSERT INTO books_fts(rowid, title, author, tags, publisher) VALUES (new.rowid, new.title, new.author, new.tags, COALESCE(new.publisher, '')); END",
+                )
+                database.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS books_fts_ad AFTER DELETE ON books BEGIN " +
+                        "INSERT INTO books_fts(books_fts, rowid, title, author, tags, publisher) VALUES ('delete', old.rowid, old.title, old.author, old.tags, COALESCE(old.publisher, '')); END",
+                )
+                database.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS books_fts_au AFTER UPDATE OF title, author, tags, publisher ON books BEGIN " +
+                        "INSERT INTO books_fts(books_fts, rowid, title, author, tags, publisher) VALUES ('delete', old.rowid, old.title, old.author, old.tags, COALESCE(old.publisher, '')); " +
+                        "INSERT INTO books_fts(rowid, title, author, tags, publisher) VALUES (new.rowid, new.title, new.author, new.tags, COALESCE(new.publisher, '')); END",
+                )
+            }
+        }
+        val (annsMode, annsCreated) =
+            tryCreateFts(
+                table = "annotations_fts",
+                trigramSql = "CREATE VIRTUAL TABLE IF NOT EXISTS annotations_fts USING fts5(text, note, content='annotations', content_rowid='rowid', tokenize='trigram')",
+                unicodeSql = "CREATE VIRTUAL TABLE IF NOT EXISTS annotations_fts USING fts5(text, note, content='annotations', content_rowid='rowid', tokenize='unicode61')",
+            )
+        annotationsFtsMode = annsMode
+        if (annotationsFtsMode != "none") {
+            runCatching {
+                if (annsCreated) {
+                    database.execSQL("INSERT INTO annotations_fts(annotations_fts) VALUES('rebuild')")
+                }
+                database.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS annotations_fts_ai AFTER INSERT ON annotations BEGIN " +
+                        "INSERT INTO annotations_fts(rowid, text, note) VALUES (new.rowid, COALESCE(new.text, ''), COALESCE(new.note, '')); END",
+                )
+                database.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS annotations_fts_ad AFTER DELETE ON annotations BEGIN " +
+                        "INSERT INTO annotations_fts(annotations_fts, rowid, text, note) VALUES ('delete', old.rowid, COALESCE(old.text, ''), COALESCE(old.note, '')); END",
+                )
+                database.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS annotations_fts_au AFTER UPDATE OF text, note ON annotations BEGIN " +
+                        "INSERT INTO annotations_fts(annotations_fts, rowid, text, note) VALUES ('delete', old.rowid, COALESCE(old.text, ''), COALESCE(old.note, '')); " +
+                        "INSERT INTO annotations_fts(rowid, text, note) VALUES (new.rowid, COALESCE(new.text, ''), COALESCE(new.note, '')); END",
+                )
+            }
+        }
+        knowledgeFtsMode =
+            tryCreateFts(
+                table = "knowledge_fts",
+                trigramSql = "CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(kind UNINDEXED, ref_id UNINDEXED, book_id UNINDEXED, title, body, anchor UNINDEXED, tokenize='trigram')",
+                unicodeSql = "CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(kind UNINDEXED, ref_id UNINDEXED, book_id UNINDEXED, title, body, anchor UNINDEXED, tokenize='unicode61')",
+            ).first
+    }
+
+    private fun tryCreateFts(
+        table: String,
+        trigramSql: String,
+        unicodeSql: String,
+    ): Pair<String, Boolean> {
+        val exists =
+            runCatching {
+                rows("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", listOf(table)).singleOrNull()?.get("sql")
+            }.getOrNull()
+        if (!exists.isNullOrBlank()) {
+            return (if (exists.contains("trigram", ignoreCase = true)) "trigram" else "unicode61") to false
+        }
+        if (runCatching { database.execSQL(trigramSql) }.isSuccess) return "trigram" to true
+        if (runCatching { database.execSQL(unicodeSql) }.isSuccess) return "unicode61" to true
+        return "none" to false
+    }
+
+    private fun ftsMatchToken(raw: String): String = "\"" + raw.replace("\"", "\"\"") + "\""
+
+    private fun ftsBookRowIds(
+        query: String,
+        mode: String,
+    ): Set<String>? {
+        if (mode == "none") return null
+        val terms = query.split(' ').filter { it.isNotEmpty() }
+        if (terms.isEmpty()) return null
+        if (mode == "trigram" && terms.any { it.length < 3 }) return null
+        val matchExpr = terms.joinToString(" ") { ftsMatchToken(it) }
+        return runCatching {
+            rows("SELECT b.id FROM books_fts f JOIN books b ON b.rowid = f.rowid WHERE books_fts MATCH ?", listOf(matchExpr))
+                .mapNotNull { it["id"] }
+                .toSet()
+        }.getOrNull()
+    }
+
+    private fun ftsAnnotationRowIds(
+        query: String,
+        mode: String,
+    ): Set<String>? {
+        if (mode == "none") return null
+        val terms = query.split(' ').filter { it.isNotEmpty() }
+        if (terms.isEmpty()) return null
+        if (mode == "trigram" && terms.any { it.length < 3 }) return null
+        val matchExpr = terms.joinToString(" ") { ftsMatchToken(it) }
+        return runCatching {
+            rows("SELECT a.id FROM annotations_fts f JOIN annotations a ON a.rowid = f.rowid WHERE annotations_fts MATCH ?", listOf(matchExpr))
+                .mapNotNull { it["id"] }
+                .toSet()
+        }.getOrNull()
+    }
+
     private fun requireReadyCached() {
         if (!readyVerified) {
             requireReady()
@@ -121,6 +289,50 @@ internal class NativeLibraryRepository(
             return when (action) {
                 "books" -> {
                     books(payload)
+                }
+
+                "page" -> {
+                    libraryPage(payload)
+                }
+
+                "bookInfo" -> {
+                    bookInfo(payload.getString("bookId"))
+                }
+
+                "sessionGet" -> {
+                    sessionGet()
+                }
+
+                "sessionSave" -> {
+                    sessionSave(payload)
+                }
+
+                "selectionPage" -> {
+                    selectionPage(payload)
+                }
+
+                "bookHide" -> {
+                    transaction { bookHide(payload) }
+                }
+
+                "searchKnowledge" -> {
+                    searchKnowledge(payload)
+                }
+
+                "aiArtifactList" -> {
+                    aiArtifactList(payload)
+                }
+
+                "aiArtifactSave" -> {
+                    transaction { aiArtifactSave(payload) }
+                }
+
+                "aiArtifactDelete" -> {
+                    transaction { aiArtifactDelete(payload) }
+                }
+
+                "statisticsSummary" -> {
+                    statisticsSummary(payload)
                 }
 
                 "book" -> {
@@ -414,6 +626,9 @@ internal class NativeLibraryRepository(
         val args = ArrayList<String>(2)
         if (kind == "paper") whereParts.add("kind='paper'")
         else if (kind == "book") whereParts.add("(kind IS NULL OR kind!='paper')")
+        val hasHiddenCol = runCatching { rows("PRAGMA table_info(books)").any { it["name"] == "hidden_at" } }.getOrDefault(false)
+        if (hasHiddenCol) whereParts.add("hidden_at IS NULL")
+        val ftsMatchedIds = if (query.isNotEmpty()) ftsBookRowIds(query, booksFtsMode) else null
         val whereClause = if (whereParts.isEmpty()) "" else " WHERE " + whereParts.joinToString(" AND ")
         val acceptRow: (Map<String, String?>) -> Boolean = { row ->
             val explicit = row["reading_status"]?.let { if (it == "unread") "unmarked" else it }
@@ -431,6 +646,8 @@ internal class NativeLibraryRepository(
                 false
             } else if (words.isEmpty()) {
                 true
+            } else if (ftsMatchedIds != null) {
+                (row["id"] ?: "") in ftsMatchedIds
             } else {
                 val rawTags = row["tags"] ?: fail("library_schema_mismatch")
                 val tags = parseStored(rawTags, true) as JSONArray
@@ -452,7 +669,7 @@ internal class NativeLibraryRepository(
             val collator = Collator.getInstance(Locale.CHINESE)
             data class SortEntry(val row: Map<String, String?>, val pinned: Double, val normKey: String, val id: String)
             val entries = ArrayList<SortEntry>()
-            database.rawQuery("SELECT * FROM books$whereClause ORDER BY $order", args.toTypedArray()).use { cursor ->
+            database.rawQuery("SELECT $SLIM_BOOK_COLUMNS FROM books$whereClause ORDER BY $order", args.toTypedArray()).use { cursor ->
                 val cols = cursor.columnNames
                 while (cursor.moveToNext()) {
                     val r = row(cursor, cols)
@@ -480,7 +697,7 @@ internal class NativeLibraryRepository(
                 .forEach { items.put(bookDto(it.row)) }
             return JSONObject().put("items", items).put("total", entries.size.toLong())
         }
-        return page(payload, "SELECT * FROM books$whereClause ORDER BY $order", args, ::bookDto, null, acceptRow) { true }
+        return page(payload, "SELECT $SLIM_BOOK_COLUMNS FROM books$whereClause ORDER BY $order", args, ::bookDto, null, acceptRow) { true }
     }
 
     private fun effectiveStatus(dto: JSONObject): String {
@@ -527,6 +744,7 @@ internal class NativeLibraryRepository(
         }
         val whereSql = if (whereParts.isEmpty()) "" else " WHERE " + whereParts.joinToString(" AND ")
         val orderClause = if (sort == "oldest") " ORDER BY a.created_at ASC,a.id" else " ORDER BY a.created_at DESC,a.id"
+        val ftsMatchedIds = if (query.isNotEmpty()) ftsAnnotationRowIds(query, annotationsFtsMode) else null
         return page(
             payload,
             ANNOTATION_SELECT + whereSql + orderClause,
@@ -535,6 +753,7 @@ internal class NativeLibraryRepository(
             null,
             { row ->
                 query.isEmpty() ||
+                    (ftsMatchedIds != null && (row["id"] ?: "") in ftsMatchedIds) ||
                     listOf("text", "note", "book_title", "book_author").any {
                         (row[it] ?: "").lowercase(Locale.ROOT).contains(query)
                     }
@@ -778,6 +997,891 @@ internal class NativeLibraryRepository(
             .put("activeDaySeconds", 60)
     }
 
+    private fun bookInfo(bookId: String): JSONObject {
+        val dto = book(bookId)
+        val fmt = jStr(dto, "format").lowercase(Locale.ROOT)
+        return JSONObject()
+            .put("ok", true)
+            .put("effectiveReadingStatus", effectiveStatus(dto))
+            .put("supported", fmt in SUPPORTED_FORMATS)
+    }
+
+    private fun defaultLibrarySession(): JSONObject =
+        JSONObject()
+            .put("keyword", "")
+            .put("formatFilter", "")
+            .put("languageFilter", "")
+            .put("categoryFilter", "")
+            .put("audienceFilter", "")
+            .put("workCountryFilter", "")
+            .put("workPeriodFilter", "")
+            .put("statusFilter", "")
+            .put("availabilityFilter", "")
+            .put("classificationStatusFilter", "")
+            .put("textbookFilter", "")
+            .put("ancientTextFilter", "")
+            .put("activeBooklistId", "")
+            .put("lastViewedBookId", "")
+            .put("tagFilter", JSONArray())
+            .put("tagMode", "and")
+            .put("orderedBookIds", JSONArray())
+            .put("returnedFromReader", false)
+            .put("sortBy", "recent")
+            .put("page", 1)
+            .put("pageSize", 12)
+
+    private fun sessionGet(): JSONObject {
+        val savedRaw =
+            runCatching {
+                rows("SELECT json FROM native_core_kv WHERE key='library_session'").singleOrNull()?.get("json")
+            }.getOrNull()
+        val session = defaultLibrarySession()
+        if (!savedRaw.isNullOrBlank()) {
+            runCatching {
+                val parsed = JSONObject(savedRaw)
+                for (k in parsed.keys()) {
+                    session.put(k, parsed.get(k))
+                }
+            }
+        }
+        val categories = JSONArray()
+        for ((id, label) in CATEGORIES) {
+            categories.put(JSONObject().put("id", id).put("label", label))
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("session", session)
+            .put("defaults", defaultLibrarySession())
+            .put("categories", categories)
+    }
+
+    private fun sessionSave(payload: JSONObject): JSONObject {
+        val patch = jObj(payload, "session") ?: JSONObject()
+        val current = sessionGet().getJSONObject("session")
+        for (k in patch.keys()) {
+            current.put(k, patch.get(k))
+        }
+        if (payload.has("selectionToken") && !payload.isNull("selectionToken")) {
+            val token = payload.getString("selectionToken")
+            val entry = selectionTokens[token]
+            if (entry != null && entry.second >= System.currentTimeMillis()) {
+                current.put("orderedBookIds", JSONArray(entry.first.take(10_000)))
+            }
+        }
+        ensureAdditiveSchema()
+        execute(
+            "INSERT OR REPLACE INTO native_core_kv(key, json) VALUES ('library_session', ?)",
+            listOf(current.toString()),
+        )
+        return JSONObject()
+            .put("ok", true)
+            .put("session", current)
+            .put("durability", "native-core-kv")
+    }
+
+    private fun selectionPage(payload: JSONObject): JSONObject {
+        val token = jStr(payload, "token")
+        val offset = integer(payload, "offset", 0, Int.MAX_VALUE)
+        val limit = integer(payload, "limit", 50, 500)
+        val entry = selectionTokens[token]
+        if (entry == null || entry.second < System.currentTimeMillis()) fail("stale_library_selection")
+        val slice = entry.first.drop(offset).take(limit)
+        return JSONObject()
+            .put("ok", true)
+            .put("ids", JSONArray().apply { slice.forEach { put(it) } })
+            .put("total", entry.first.size)
+    }
+
+    private fun bookHide(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val bookId = id(payload)
+        val hide = jBool(payload, "hidden", true)
+        execute(
+            "UPDATE books SET hidden_at=? WHERE id=?",
+            listOf(if (hide) System.currentTimeMillis() else null, bookId),
+        )
+        if (rows("SELECT changes() AS n").single()["n"] != "1") fail("book_not_found")
+        return JSONObject().put("ok", true).put("id", bookId).put("hidden", hide)
+    }
+
+    private fun libraryPage(payload: JSONObject): JSONObject {
+        val mode = jStr(payload, "mode", "library")
+        if (mode != "library" && mode != "reading") fail("invalid_payload")
+        val reading = mode == "reading"
+        val tab = jStr(payload, "tab", "reading")
+        val includeHidden = jBool(payload, "includeHidden", false)
+        val baseSession = if (reading) defaultLibrarySession() else sessionGet().getJSONObject("session")
+        val patch = jObj(payload, "session")
+        if (patch != null) {
+            for (k in patch.keys()) baseSession.put(k, patch.get(k))
+        }
+        val keyword = normalize(jStr(baseSession, "keyword", ""))
+        val words = keyword.split(' ').filter { it.isNotEmpty() }
+        val categoryFilter = jStr(baseSession, "categoryFilter", "")
+        val statusFilter = jStr(baseSession, "statusFilter", "")
+        val formatFilter = jStr(baseSession, "formatFilter", "").lowercase(Locale.ROOT)
+        val languageFilter = jStr(baseSession, "languageFilter", "")
+        val audienceFilter = jStr(baseSession, "audienceFilter", "")
+        val countryFilter = jStr(baseSession, "workCountryFilter", "")
+        val periodFilter = jStr(baseSession, "workPeriodFilter", "")
+        val availabilityFilter = jStr(baseSession, "availabilityFilter", "")
+        val classStatusFilter = jStr(baseSession, "classificationStatusFilter", "")
+        val textbookFilter = jStr(baseSession, "textbookFilter", "")
+        val ancientFilter = jStr(baseSession, "ancientTextFilter", "")
+        val activeBooklistId = jStr(baseSession, "activeBooklistId", "")
+        val tagMode = jStr(baseSession, "tagMode", "and")
+        val tagFilterArr = jArr(baseSession, "tagFilter")
+        val tagFilters =
+            if (tagFilterArr != null) {
+                (0 until tagFilterArr.length()).mapNotNull { jArrStr(tagFilterArr, it).takeIf(String::isNotBlank) }.map(::normalize)
+            } else {
+                emptyList()
+            }
+        val sortBy = jStr(baseSession, "sortBy", "recent")
+        val pageSize = jInt(baseSession, "pageSize", 12).coerceIn(1, 500)
+        val reqPage = jInt(baseSession, "page", 1).coerceAtLeast(1)
+        val restore = jBool(payload, "restore", false)
+        val lastViewedId = jStr(baseSession, "lastViewedBookId", "")
+
+        val booklistMembers: Set<String>? =
+            if (!reading && activeBooklistId.isNotEmpty()) {
+                rows("SELECT book_id FROM booklist_items WHERE booklist_id=?", listOf(activeBooklistId))
+                    .mapNotNull { it["book_id"] }
+                    .toSet()
+            } else {
+                null
+            }
+
+        val hasHiddenCol = runCatching { rows("PRAGMA table_info(books)").any { it["name"] == "hidden_at" } }.getOrDefault(false)
+        val whereClause = if (!includeHidden && hasHiddenCol) " WHERE hidden_at IS NULL" else ""
+        val ftsMatchedIds = if (keyword.isNotEmpty()) ftsBookRowIds(keyword, booksFtsMode) else null
+        val categoryLabelsSet = CATEGORIES.values.toSet()
+
+        val catCounts = LinkedHashMap<String, Int>()
+        val tagCounts = LinkedHashMap<String, Int>()
+        val formatCounts = LinkedHashMap<String, Int>()
+        val langCounts = LinkedHashMap<String, Int>()
+        val audienceCounts = LinkedHashMap<String, Int>()
+        val countryCounts = LinkedHashMap<String, Int>()
+        val periodCounts = LinkedHashMap<String, Int>()
+        val tabCounts = linkedMapOf("reading" to 0, "recent" to 0, "wanted" to 0, "paused" to 0, "finished" to 0, "abandoned" to 0)
+        var totalReadingSeconds = 0.0
+        var lastReadCandidate: Map<String, String?>? = null
+        var lastReadTs = 0.0
+        var allCount = 0
+
+        val filtered = ArrayList<Map<String, String?>>()
+        val effectiveMap = HashMap<String, String>()
+
+        fun bump(map: MutableMap<String, Int>, key: String) {
+            if (key.isNotEmpty()) map[key] = (map[key] ?: 0) + 1
+        }
+
+        database.rawQuery("SELECT $SLIM_BOOK_COLUMNS FROM books$whereClause", emptyArray()).use { cursor ->
+            val cols = cursor.columnNames
+            while (cursor.moveToNext()) {
+                val r = row(cursor, cols)
+                allCount++
+                val idVal = r["id"] ?: continue
+                val explicit = r["reading_status"]?.let { if (it == "unread") "unmarked" else it }
+                val lrAt = number(r["last_read_at"])?.toDouble() ?: 0.0
+                val eff =
+                    if (explicit != null && explicit in STATUSES) {
+                        explicit
+                    } else if (lrAt > 0.0) {
+                        "reading"
+                    } else {
+                        "unmarked"
+                    }
+                effectiveMap[idVal] = eff
+                if (eff != "unmarked" && eff in tabCounts) tabCounts[eff] = (tabCounts[eff] ?: 0) + 1
+                val fmt = (r["format"] ?: "").lowercase(Locale.ROOT)
+                if (lrAt > 0.0) {
+                    tabCounts["recent"] = (tabCounts["recent"] ?: 0) + 1
+                    if (fmt in SUPPORTED_FORMATS && lrAt > lastReadTs) {
+                        lastReadTs = lrAt
+                        lastReadCandidate = r
+                    }
+                }
+                totalReadingSeconds += number(r["reading_seconds"])?.toDouble() ?: 0.0
+
+                val clsObj = r["classification"]?.takeIf { it.isNotBlank() && it != "null" }?.let { runCatching { JSONObject(it) }.getOrNull() }
+                val catVal = clsObj?.let { jObj(it, "category") }?.let { jStr(it, "value") }?.takeIf { it.isNotBlank() } ?: "__unclassified__"
+                bump(catCounts, catVal)
+                val tagsArr = runCatching { JSONArray(r["tags"] ?: "[]") }.getOrNull() ?: JSONArray()
+                val seenTags = HashSet<String>()
+                for (i in 0 until tagsArr.length()) {
+                    val t = jArrStr(tagsArr, i)
+                    if (t.isNotBlank() && t !in categoryLabelsSet && seenTags.add(t)) bump(tagCounts, t)
+                }
+                bump(formatCounts, fmt)
+                val lang = r["language"]?.trim().orEmpty()
+                if (lang.isNotEmpty()) bump(langCounts, lang)
+                val facetsObj = clsObj?.let { jObj(it, "facets") }
+                val aud = facetsObj?.let { jStr(it, "audience") }.orEmpty()
+                val country = facetsObj?.let { jStr(it, "workCountry") }.orEmpty()
+                val period = facetsObj?.let { jStr(it, "workPeriod") }.orEmpty()
+                if (aud.isNotEmpty()) bump(audienceCounts, aud)
+                if (country.isNotEmpty()) bump(countryCounts, country)
+                if (period.isNotEmpty()) bump(periodCounts, period)
+
+                // Filtering
+                if (reading) {
+                    if (tab == "recent") {
+                        if (lrAt <= 0.0) continue
+                    } else if (eff != tab) {
+                        continue
+                    }
+                } else if (booklistMembers != null && idVal !in booklistMembers) {
+                    continue
+                }
+                if (statusFilter.isNotEmpty() && eff != statusFilter) continue
+                if (formatFilter.isNotEmpty() && fmt != formatFilter) continue
+                if (languageFilter.isNotEmpty() && normalize(lang) != normalize(languageFilter)) continue
+                if (categoryFilter.isNotEmpty() && catVal != categoryFilter) continue
+                if (audienceFilter.isNotEmpty() && normalize(aud) != normalize(audienceFilter)) continue
+                if (countryFilter.isNotEmpty() && normalize(country) != normalize(countryFilter)) continue
+                if (periodFilter.isNotEmpty() && normalize(period) != normalize(periodFilter)) continue
+                if (availabilityFilter.isNotEmpty()) {
+                    val avail = r["file_availability"] ?: "available"
+                    val matchAvail =
+                        when (availabilityFilter) {
+                            "available" -> avail == "available" || avail.isBlank()
+                            "unavailable" -> avail == "missing" || avail == "permission-denied"
+                            else -> avail == availabilityFilter
+                        }
+                    if (!matchAvail) continue
+                }
+                val isComplete = clsObj != null && catVal != "__unclassified__" && (jArr(clsObj, "topics")?.length() ?: 0) > 0
+                if (classStatusFilter == "complete" && !isComplete) continue
+                if (classStatusFilter == "incomplete" && (clsObj == null || isComplete)) continue
+                if (classStatusFilter == "unclassified" && catVal != "__unclassified__") continue
+                if (textbookFilter in setOf("true", "false", "unknown")) {
+                    val has = facetsObj?.has("textbook") == true && !facetsObj.isNull("textbook")
+                    val tv = if (has) jBool(facetsObj!!, "textbook").toString() else "unknown"
+                    if (tv != textbookFilter) continue
+                }
+                if (ancientFilter in setOf("true", "false", "unknown")) {
+                    val has = facetsObj?.has("ancientText") == true && !facetsObj.isNull("ancientText")
+                    val av = if (has) jBool(facetsObj!!, "ancientText").toString() else "unknown"
+                    if (av != ancientFilter) continue
+                }
+                if (tagFilters.isNotEmpty()) {
+                    val normTags = (0 until tagsArr.length()).map { normalize(jArrStr(tagsArr, it)) }.toSet()
+                    val okTags =
+                        if (tagMode == "or") {
+                            tagFilters.any { it in normTags }
+                        } else {
+                            tagFilters.all { it in normTags }
+                        }
+                    if (!okTags) continue
+                }
+                if (words.isNotEmpty()) {
+                    val matchKw =
+                        if (ftsMatchedIds != null) {
+                            idVal in ftsMatchedIds
+                        } else {
+                            val titleN = normalize(r["title"] ?: "")
+                            val authorN = normalize(r["author"] ?: "")
+                            val pubN = normalize(r["publisher"] ?: "")
+                            val tagNorms = (0 until tagsArr.length()).map { normalize(jArrStr(tagsArr, it)) }
+                            words.all { w ->
+                                titleN.contains(w) || authorN.contains(w) || pubN.contains(w) || tagNorms.any { it.contains(w) }
+                            }
+                        }
+                    if (!matchKw) continue
+                }
+                filtered.add(r)
+            }
+        }
+
+        val collator = Collator.getInstance(Locale.CHINESE)
+        val orderedIdsArr = if (!reading) jArr(baseSession, "orderedBookIds") else null
+        val orderedPos =
+            if (orderedIdsArr != null && orderedIdsArr.length() > 0 && words.isEmpty()) {
+                (0 until orderedIdsArr.length()).associate { jArrStr(orderedIdsArr, it) to it }
+            } else {
+                emptyMap()
+            }
+
+        filtered.sortWith { a, b ->
+            if (reading && sortBy == "recent") {
+                val ta = if (tab == "recent") number(a["last_read_at"])?.toDouble() ?: 0.0 else number(a["last_read_at"])?.toDouble() ?: number(a["added_at"])?.toDouble() ?: 0.0
+                val tb = if (tab == "recent") number(b["last_read_at"])?.toDouble() ?: 0.0 else number(b["last_read_at"])?.toDouble() ?: number(b["added_at"])?.toDouble() ?: 0.0
+                val c = tb.compareTo(ta)
+                return@sortWith if (c != 0) c else (a["id"] ?: "").compareTo(b["id"] ?: "")
+            }
+            if (!reading) {
+                val pa = number(a["pinned_at"])?.toDouble() ?: 0.0
+                val pb = number(b["pinned_at"])?.toDouble() ?: 0.0
+                if (pa != pb) return@sortWith pb.compareTo(pa)
+            }
+            if (orderedPos.isNotEmpty()) {
+                val ia = orderedPos[a["id"]]
+                val ib = orderedPos[b["id"]]
+                if (ia != null && ib != null && ia != ib) return@sortWith ia.compareTo(ib)
+            }
+            val cmp =
+                when (sortBy) {
+                    "added" -> (number(b["added_at"])?.toDouble() ?: 0.0).compareTo(number(a["added_at"])?.toDouble() ?: 0.0)
+                    "published" -> (b["publication_date"] ?: "").compareTo(a["publication_date"] ?: "")
+                    "title" -> collator.compare(normalize(a["title"] ?: ""), normalize(b["title"] ?: ""))
+                    "author" -> collator.compare(normalize(a["author"] ?: ""), normalize(b["author"] ?: ""))
+                    "progress" -> (number(b["progress"])?.toDouble() ?: 0.0).compareTo(number(a["progress"])?.toDouble() ?: 0.0)
+                    else -> (number(b["last_read_at"])?.toDouble() ?: 0.0).compareTo(number(a["last_read_at"])?.toDouble() ?: 0.0)
+                }
+            if (cmp != 0) cmp else (a["id"] ?: "").compareTo(b["id"] ?: "")
+        }
+
+        val total = filtered.size
+        val totalPages = if (total == 0) 1 else (total + pageSize - 1) / pageSize
+        var targetPage = reqPage.coerceIn(1, totalPages)
+        if (restore && lastViewedId.isNotEmpty()) {
+            val idx = filtered.indexOfFirst { it["id"] == lastViewedId }
+            if (idx >= 0) targetPage = (idx / pageSize) + 1
+        }
+        val start = ((targetPage - 1) * pageSize).coerceAtLeast(0)
+        val pageSlice = filtered.drop(start).take(pageSize)
+        val itemsArr = JSONArray()
+        for (r in pageSlice) {
+            val dto = bookDto(r)
+            val idVal = jStr(dto, "id")
+            val fmt = jStr(dto, "format").lowercase(Locale.ROOT)
+            val clsObj = if (dto.isNull("classification")) null else jObj(dto, "classification")
+            val hasCat = clsObj?.let { jObj(it, "category") }?.let { jStr(it, "value") }?.isNotBlank() == true
+            val hasTopics = (clsObj?.let { jArr(it, "topics") }?.length() ?: 0) > 0
+            dto.put("effectiveReadingStatus", effectiveMap[idVal] ?: "unmarked")
+            dto.put("supported", fmt in SUPPORTED_FORMATS)
+            dto.put("classificationComplete", hasCat && hasTopics)
+            if (dto.isNull("fileAvailability")) dto.put("fileAvailability", "unknown")
+            itemsArr.put(dto)
+        }
+
+        val token = java.util.UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        selectionTokens.entries.removeIf { it.value.second < now }
+        while (selectionTokens.size >= 8) {
+            val oldest = selectionTokens.keys.firstOrNull() ?: break
+            selectionTokens.remove(oldest)
+        }
+        selectionTokens[token] = filtered.mapNotNull { it["id"] } to (now + 5 * 60_000L)
+
+        fun facetArray(
+            counts: Map<String, Int>,
+            labels: Map<String, String> = emptyMap(),
+        ): JSONArray {
+            val arr = JSONArray()
+            counts.entries.sortedWith { a, b -> collator.compare(a.key, b.key) }.forEach { (k, v) ->
+                val lbl = if (k == "__unclassified__") "未分类" else labels[k] ?: k
+                arr.put(JSONObject().put("value", k).put("label", lbl).put("count", v))
+            }
+            return arr
+        }
+
+        val facetsOut =
+            JSONObject()
+                .put("categoryFilter", facetArray(catCounts, CATEGORIES))
+                .put("tagFilter", facetArray(tagCounts))
+                .put("formatFilter", facetArray(formatCounts, FORMAT_LABELS))
+                .put("languageFilter", facetArray(langCounts))
+                .put("audienceFilter", facetArray(audienceCounts))
+                .put("workCountryFilter", facetArray(countryCounts))
+                .put("workPeriodFilter", facetArray(periodCounts))
+
+        val lastReadOut =
+            lastReadCandidate?.let { lr ->
+                JSONObject()
+                    .put("id", lr["id"])
+                    .put("title", lr["title"] ?: "")
+                    .put("author", lr["author"] ?: "")
+                    .put("format", lr["format"] ?: "")
+                    .put("progress", number(lr["progress"]) ?: 0.0)
+                    .put("lastReadAt", number(lr["last_read_at"]) ?: 0L)
+                    .put("supported", true)
+                    .put("fileAvailability", lr["file_availability"] ?: "unknown")
+            } ?: JSONObject.NULL
+
+        baseSession.put("page", targetPage).put("pageSize", pageSize)
+        return JSONObject()
+            .put("ok", true)
+            .put("items", itemsArr)
+            .put("total", total)
+            .put("totalPages", totalPages)
+            .put("page", targetPage)
+            .put("pageSize", pageSize)
+            .put("selectionToken", token)
+            .put("facets", facetsOut)
+            .put("session", baseSession)
+            .put("tabCounts", JSONObject().apply { tabCounts.forEach { (k, v) -> put(k, v) } })
+            .put("allCount", allCount)
+            .put("readingSeconds", totalReadingSeconds)
+            .put("lastReadBook", lastReadOut)
+    }
+
+    private fun statisticsSummary(payload: JSONObject): JSONObject {
+        val period = jStr(payload, "period", "month").let { if (it in setOf("week", "month", "year", "all", "range")) it else "month" }
+        val kind = jStr(payload, "kind", "all").let { if (it in setOf("all", "book", "paper")) it else "all" }
+        val limit = integer(payload, "limit", 20, 60).coerceAtLeast(1)
+        val offset = integer(payload, "offset", 0, 1_000_000)
+        val bookOffset = integer(payload, "bookOffset", 0, 1_000_000)
+        val dayBookOffset = integer(payload, "dayBookOffset", 0, 1_000_000)
+        val cal = java.util.Calendar.getInstance()
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val today = sdf.format(cal.time)
+        val anchor = jStr(payload, "anchor", "").takeIf { Regex("\\d{4}-\\d{2}-\\d{2}").matches(it) } ?: today
+        val calendarMonth = jStr(payload, "calendarMonth", "").takeIf { Regex("\\d{4}-\\d{2}").matches(it) } ?: anchor.take(7)
+        val heatScope = jStr(payload, "heatmapYear", "recent")
+
+        val settingsObj = runCatching {
+            JSONObject(rows("SELECT json FROM native_core_settings WHERE id=1").singleOrNull()?.get("json") ?: "{}")
+        }.getOrDefault(JSONObject())
+        val lang = jStr(settingsObj, "language", "zh")
+        val rawGoal = jDouble(settingsObj, "dailyGoalMinutes", 30.0).let { if (it.isFinite() && it >= 0) it else 0.0 }
+        val goalMinutes = Math.round(rawGoal).toInt()
+        val goalSeconds = goalMinutes * 60.0
+
+        val base = statistics()
+        val rawDaily = base.getJSONObject("daily")
+        val filteredDaily = sortedMapOf<String, JSONObject>()
+        var legacySeconds = 0.0
+        var continueBook: Any? = JSONObject.NULL
+        var continueTs = 0.0
+        rows("SELECT id,title,format,last_read_at,reading_seconds FROM books").forEach { b ->
+            legacySeconds += number(b["reading_seconds"])?.toDouble() ?: 0.0
+            val lr = number(b["last_read_at"])?.toDouble() ?: 0.0
+            if (lr > continueTs) {
+                continueTs = lr
+                val fmt = (b["format"] ?: "").lowercase(Locale.ROOT)
+                val rPath = if (fmt in SUPPORTED_FORMATS) {
+                    (if (fmt == "pdf") "/read-pdf/" else "/read/") + encodeUriSegment(b["id"] ?: "")
+                } else {
+                    JSONObject.NULL
+                }
+                continueBook = JSONObject().put("id", b["id"]).put("title", b["title"] ?: "").put("readerPath", rPath)
+            }
+        }
+
+        for (day in rawDaily.keys()) {
+            val entry = rawDaily.getJSONObject(day)
+            if (kind == "all") {
+                filteredDaily[day] = entry
+            } else {
+                val arr = entry.getJSONArray("books")
+                val kept = JSONArray()
+                var sum = 0.0
+                for (i in 0 until arr.length()) {
+                    val b = arr.getJSONObject(i)
+                    if (jStr(b, "kind") == kind) {
+                        kept.put(b)
+                        sum += jDouble(b, "seconds", 0.0)
+                    }
+                }
+                if (kept.length() > 0) {
+                    filteredDaily[day] = JSONObject().put("seconds", sum).put("books", kept)
+                }
+            }
+        }
+
+        fun addDaysUtc(dayStr: String, delta: Int): String {
+            val c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+            val p = dayStr.split('-')
+            c.set(p[0].toInt(), p[1].toInt() - 1, p[2].toInt(), 0, 0, 0)
+            c.set(java.util.Calendar.MILLISECOND, 0)
+            c.add(java.util.Calendar.DAY_OF_YEAR, delta)
+            return String.format(Locale.US, "%04d-%02d-%02d", c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.DAY_OF_MONTH))
+        }
+
+        fun dayOfWeekUtc(dayStr: String): Int {
+            val c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+            val p = dayStr.split('-')
+            c.set(p[0].toInt(), p[1].toInt() - 1, p[2].toInt(), 0, 0, 0)
+            return c.get(java.util.Calendar.DAY_OF_WEEK) - 1 // 0=Sun..6=Sat
+        }
+
+        fun daysInMonthUtc(year: Int, month: Int): Int {
+            val c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+            c.set(year, month - 1, 1, 0, 0, 0)
+            return c.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+        }
+
+        fun periodBounds(pKind: String, anc: String): Pair<String, String> {
+            val p = anc.split('-')
+            val y = p[0].toInt()
+            val m = p[1].toInt()
+            return when (pKind) {
+                "week" -> {
+                    val back = (dayOfWeekUtc(anc) + 6) % 7
+                    val start = addDaysUtc(anc, -back)
+                    start to addDaysUtc(start, 6)
+                }
+                "year" -> String.format(Locale.US, "%04d-01-01", y) to String.format(Locale.US, "%04d-12-31", y)
+                "all" -> "0000-01-01" to "9999-12-31"
+                "range" -> jStr(payload, "from", "0000-01-01") to jStr(payload, "to", today)
+                else -> String.format(Locale.US, "%04d-%02d-01", y, m) to String.format(Locale.US, "%04d-%02d-%02d", y, m, daysInMonthUtc(y, m))
+            }
+        }
+
+        val (from, to) = periodBounds(period, anchor)
+        val datesDesc = filteredDaily.keys.filter { it in from..to && jDouble(filteredDaily[it]!!, "seconds", 0.0) > 0.0 }.sortedDescending()
+        var periodSeconds = 0.0
+        var periodActiveDays = 0
+        val periodBookTotals = LinkedHashMap<String, JSONObject>()
+        for (d in datesDesc) {
+            val e = filteredDaily[d]!!
+            val sec = jDouble(e, "seconds", 0.0)
+            periodSeconds += sec
+            if (sec >= 60.0) periodActiveDays++
+            val bArr = e.getJSONArray("books")
+            for (i in 0 until bArr.length()) {
+                val b = bArr.getJSONObject(i)
+                val key = b.getString("key")
+                val prev = periodBookTotals[key]
+                if (prev != null) {
+                    prev.put("seconds", jDouble(prev, "seconds", 0.0) + jDouble(b, "seconds", 0.0))
+                } else {
+                    periodBookTotals[key] = JSONObject(b.toString())
+                }
+            }
+        }
+        val sortedBooks = periodBookTotals.values.sortedByDescending { jDouble(it, "seconds", 0.0) }
+
+        // Streaks & milestones over rawDaily
+        var currentStreak = 0
+        var cursor = if ((jObj(rawDaily, today)?.let { jDouble(it, "seconds", 0.0) } ?: 0.0) >= 60.0) today else addDaysUtc(today, -1)
+        while ((jObj(rawDaily, cursor)?.let { jDouble(it, "seconds", 0.0) } ?: 0.0) >= 60.0) {
+            currentStreak++
+            cursor = addDaysUtc(cursor, -1)
+        }
+        var longestStreak = 0
+        var runLen = 0
+        var prevActive: String? = null
+        var bestDay: JSONObject? = null
+        for (d in rawDaily.keys().asSequence().sorted()) {
+            val sec = jObj(rawDaily, d)?.let { jDouble(it, "seconds", 0.0) } ?: 0.0
+            if (sec > 0.0 && (bestDay == null || sec > jDouble(bestDay, "seconds", 0.0))) {
+                bestDay = JSONObject().put("day", d).put("seconds", sec)
+            }
+            if (sec >= 60.0) {
+                runLen = if (prevActive != null && addDaysUtc(prevActive, 1) == d) runLen + 1 else 1
+                if (runLen > longestStreak) longestStreak = runLen
+                prevActive = d
+            }
+        }
+        longestStreak = maxOf(longestStreak, currentStreak)
+
+        val weekStart = addDaysUtc(today, -((dayOfWeekUtc(today) + 6) % 7))
+        val weekArr = JSONArray()
+        for (i in 0 until 7) {
+            val wd = addDaysUtc(weekStart, i)
+            val sec = jObj(rawDaily, wd)?.let { jDouble(it, "seconds", 0.0) } ?: 0.0
+            val met = if (goalSeconds > 0) sec >= goalSeconds else sec >= 60.0
+            val ratio = if (goalSeconds > 0) (sec / goalSeconds).coerceAtMost(1.0) else if (met) 1.0 else 0.0
+            weekArr.put(JSONObject().put("day", wd).put("seconds", sec).put("ratio", ratio).put("met", met).put("future", wd > today).put("isToday", wd == today))
+        }
+
+        val yearsList = filteredDaily.keys.filter { (filteredDaily[it]?.let { d -> jDouble(d, "seconds", 0.0) } ?: 0.0) > 0.0 }.mapNotNull { it.take(4).toIntOrNull() }.distinct().sortedDescending()
+        val trendArr = JSONArray()
+        if (period == "year") {
+            val yr = anchor.take(4)
+            for (m in 1..12) {
+                val prefix = String.format(Locale.US, "%s-%02d", yr, m)
+                val sec = filteredDaily.entries.filter { it.key.startsWith(prefix) }.sumOf { jDouble(it.value, "seconds", 0.0) }
+                trendArr.put(JSONObject().put("label", prefix).put("seconds", sec))
+            }
+        } else if (period == "week" || period == "month") {
+            var cur = from
+            var guard = 0
+            while (cur <= to && guard++ < 40) {
+                trendArr.put(JSONObject().put("label", cur).put("seconds", filteredDaily[cur]?.let { d -> jDouble(d, "seconds", 0.0) } ?: 0.0))
+                cur = addDaysUtc(cur, 1)
+            }
+        } else {
+            datesDesc.take(31).reversed().forEach { d ->
+                trendArr.put(JSONObject().put("label", d).put("seconds", filteredDaily[d]?.let { o -> jDouble(o, "seconds", 0.0) } ?: 0.0))
+            }
+        }
+
+        // Month calendar rows
+        val calParts = calendarMonth.split('-')
+        val cy = calParts[0].toInt()
+        val cm = calParts[1].toInt()
+        val lead = (dayOfWeekUtc(String.format(Locale.US, "%04d-%02d-01", cy, cm)) + 6) % 7
+        val totalDaysInMonth = daysInMonthUtc(cy, cm)
+        val calCells = ArrayList<Any?>()
+        repeat(lead) { calCells.add(null) }
+        for (d in 1..totalDaysInMonth) {
+            val ds = String.format(Locale.US, "%04d-%02d-%02d", cy, cm, d)
+            val sec = filteredDaily[ds]?.let { o -> jDouble(o, "seconds", 0.0) } ?: 0.0
+            val met = sec >= (if (goalSeconds > 0) goalSeconds else 60.0)
+            calCells.add(JSONObject().put("day", ds).put("seconds", sec).put("met", met))
+        }
+        while (calCells.size % 7 != 0) calCells.add(null)
+        val calRows = JSONArray()
+        for (i in calCells.indices step 7) {
+            val row = JSONArray()
+            for (j in 0 until 7) row.put(calCells[i + j] ?: JSONObject.NULL)
+            calRows.put(row)
+        }
+
+        // Heatmap columns (53 weeks ending at heatEnd)
+        val heatEnd = if (heatScope == "recent" || !Regex("\\d{4}").matches(heatScope)) today else "$heatScope-12-31"
+        val lastOffset = (dayOfWeekUtc(heatEnd) + 6) % 7
+        val lastWeekMon = addDaysUtc(heatEnd, -lastOffset)
+        val firstHeatDay = addDaysUtc(lastWeekMon, -7 * 52)
+        val heatCols = JSONArray()
+        for (w in 0 until 53) {
+            val col = JSONArray()
+            for (i in 0 until 7) {
+                val hd = addDaysUtc(firstHeatDay, w * 7 + i)
+                val inScope = hd <= today && (heatScope == "recent" || hd.startsWith("$heatScope-"))
+                if (inScope) {
+                    col.put(JSONObject().put("day", hd).put("seconds", filteredDaily[hd]?.let { o -> jDouble(o, "seconds", 0.0) } ?: 0.0))
+                } else {
+                    col.put(JSONObject.NULL)
+                }
+            }
+            heatCols.put(col)
+        }
+
+        val allBooksArr = base.getJSONArray("books")
+        val topBook = if (allBooksArr.length() > 0) allBooksArr.getJSONObject(0) else JSONObject.NULL
+        val marksObj =
+            JSONObject()
+                .put("totalSeconds", jDouble(base, "totalSeconds", 0.0))
+                .put("activeDays", jInt(base, "activeDays", 0))
+                .put("longestStreak", longestStreak)
+                .put("bestDay", bestDay ?: JSONObject.NULL)
+                .put("topBook", topBook)
+
+        val daysSlice = JSONArray()
+        datesDesc.drop(offset).take(limit).forEach { d ->
+            daysSlice.put(JSONObject().put("day", d).put("seconds", filteredDaily[d]?.let { o -> jDouble(o, "seconds", 0.0) } ?: 0.0))
+        }
+        val booksSlice = JSONArray()
+        sortedBooks.drop(bookOffset).take(limit).forEach { booksSlice.put(it) }
+
+        val selectedDay = jStr(payload, "selectedDay", "").takeIf { Regex("\\d{4}-\\d{2}-\\d{2}").matches(it) }
+        val selectedDayObj =
+            if (selectedDay != null) {
+                val entry = filteredDaily[selectedDay]
+                val sBooks = entry?.let { jArr(it, "books") } ?: JSONArray()
+                val sSlice = JSONArray()
+                for (i in dayBookOffset until minOf(sBooks.length(), dayBookOffset + limit)) sSlice.put(sBooks.getJSONObject(i))
+                JSONObject()
+                    .put("day", selectedDay)
+                    .put("seconds", entry?.let { jDouble(it, "seconds", 0.0) } ?: 0.0)
+                    .put("totalBooks", sBooks.length())
+                    .put("offset", dayBookOffset)
+                    .put("limit", limit)
+                    .put("books", sSlice)
+            } else {
+                JSONObject.NULL
+            }
+
+        return JSONObject()
+            .put("ok", true)
+            .put("language", lang)
+            .put("today", today)
+            .put("goalMinutes", goalMinutes)
+            .put("goalBefore", rawGoal)
+            .put("legacySeconds", legacySeconds)
+            .put("continueBook", continueBook)
+            .put(
+                "overview",
+                JSONObject()
+                    .put("todaySeconds", jObj(rawDaily, today)?.let { jDouble(it, "seconds", 0.0) } ?: 0.0)
+                    .put("yesterdaySeconds", jObj(rawDaily, addDaysUtc(today, -1))?.let { jDouble(it, "seconds", 0.0) } ?: 0.0)
+                    .put("streak", JSONObject().put("current", currentStreak).put("longest", longestStreak))
+                    .put("milestones", marksObj)
+                    .put("week", weekArr),
+            )
+            .put(
+                "period",
+                JSONObject()
+                    .put("period", period)
+                    .put("kind", kind)
+                    .put("anchor", anchor)
+                    .put("from", from)
+                    .put("to", to)
+                    .put("seconds", periodSeconds)
+                    .put("activeDays", periodActiveDays)
+                    .put("bookCount", sortedBooks.size)
+                    .put("activeAverageSeconds", if (periodActiveDays > 0) periodSeconds / periodActiveDays else 0.0)
+                    .put("comparison", JSONObject.NULL)
+                    .put("years", JSONArray().apply { yearsList.forEach { put(it) } })
+                    .put("trend", trendArr),
+            )
+            .put(
+                "calendar",
+                JSONObject()
+                    .put("month", calendarMonth)
+                    .put("rows", calRows)
+                    .put("heatmapScope", heatScope)
+                    .put("heatmap", heatCols),
+            )
+            .put("days", JSONObject().put("total", datesDesc.size).put("offset", offset).put("limit", limit).put("items", daysSlice))
+            .put("books", JSONObject().put("total", sortedBooks.size).put("offset", bookOffset).put("limit", limit).put("items", booksSlice))
+            .put("selectedDay", selectedDayObj)
+    }
+
+    private fun searchKnowledge(payload: JSONObject): JSONObject {
+        val rawQuery = jStr(payload, "query", "").trim()
+        val q = normalize(rawQuery)
+        val cap = if (payload.has("limitPerGroup")) integer(payload, "limitPerGroup", 8, 50) else integer(payload, "limit", 8, 50)
+        if (q.isEmpty()) {
+            return JSONObject()
+                .put("ok", true)
+                .put("books", JSONArray())
+                .put("annotations", JSONArray())
+                .put("artifacts", JSONArray())
+                .put("knowledge", JSONArray())
+        }
+        val booksArr = JSONArray()
+        val bookMatchIds = ftsBookRowIds(q, booksFtsMode)
+        if (bookMatchIds != null) {
+            if (bookMatchIds.isNotEmpty()) {
+                val slice = bookMatchIds.take(cap)
+                val ph = slice.joinToString(",") { "?" }
+                rows("SELECT $SLIM_BOOK_COLUMNS FROM books WHERE id IN ($ph)", slice).forEach { r ->
+                    booksArr.put(bookDto(r))
+                }
+            }
+        } else {
+            val like = "%$rawQuery%"
+            rows("SELECT $SLIM_BOOK_COLUMNS FROM books WHERE title LIKE ? OR author LIKE ? OR tags LIKE ? LIMIT $cap", listOf(like, like, like)).forEach { r ->
+                booksArr.put(bookDto(r))
+            }
+        }
+
+        val annsArr = JSONArray()
+        val annMatchIds = ftsAnnotationRowIds(q, annotationsFtsMode)
+        if (annMatchIds != null) {
+            if (annMatchIds.isNotEmpty()) {
+                val slice = annMatchIds.take(cap)
+                val ph = slice.joinToString(",") { "?" }
+                rows("$ANNOTATION_SELECT WHERE a.id IN ($ph)", slice).forEach { r ->
+                    annsArr.put(annotationDto(r))
+                }
+            }
+        } else {
+            val like = "%$rawQuery%"
+            rows("$ANNOTATION_SELECT WHERE a.text LIKE ? OR a.note LIKE ? ORDER BY a.created_at DESC LIMIT $cap", listOf(like, like)).forEach { r ->
+                annsArr.put(annotationDto(r))
+            }
+        }
+
+        val artArr = JSONArray()
+        runCatching {
+            val like = "%$rawQuery%"
+            rows("SELECT id, book_id, kind, scope_key, title, content, citations_json, updated_at FROM ai_artifacts WHERE title LIKE ? OR content LIKE ? ORDER BY updated_at DESC LIMIT $cap", listOf(like, like)).forEach { r ->
+                artArr.put(
+                    JSONObject()
+                        .put("id", r["id"])
+                        .put("bookId", r["book_id"])
+                        .put("kind", r["kind"])
+                        .put("scopeKey", r["scope_key"])
+                        .put("title", r["title"] ?: "")
+                        .put("content", (r["content"] ?: "").take(300))
+                        .put("citationsJson", r["citations_json"] ?: "[]")
+                        .put("updatedAt", number(r["updated_at"]) ?: 0L),
+                )
+            }
+        }
+
+        val kArr = JSONArray()
+        if (knowledgeFtsMode != "none") {
+            runCatching {
+                val terms = q.split(' ').filter { it.isNotEmpty() }
+                if (knowledgeFtsMode != "trigram" || terms.all { it.length >= 3 }) {
+                    val expr = terms.joinToString(" ") { ftsMatchToken(it) }
+                    rows("SELECT kind, ref_id, book_id, title, body, anchor FROM knowledge_fts WHERE knowledge_fts MATCH ? LIMIT $cap", listOf(expr)).forEach { r ->
+                        kArr.put(
+                            JSONObject()
+                                .put("kind", r["kind"])
+                                .put("refId", r["ref_id"])
+                                .put("bookId", r["book_id"])
+                                .put("title", r["title"] ?: "")
+                                .put("body", (r["body"] ?: "").take(240))
+                                .put("anchor", r["anchor"] ?: ""),
+                        )
+                    }
+                }
+            }
+        }
+
+        return JSONObject()
+            .put("ok", true)
+            .put("ftsMode", booksFtsMode)
+            .put("books", booksArr)
+            .put("annotations", annsArr)
+            .put("artifacts", artArr)
+            .put("knowledge", kArr)
+    }
+
+    private fun aiArtifactList(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val bookId = jStr(payload, "bookId", "")
+        val kind = jStr(payload, "kind", "")
+        val where = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (bookId.isNotEmpty()) {
+            where.add("book_id=?")
+            args.add(bookId)
+        }
+        if (kind.isNotEmpty()) {
+            where.add("kind=?")
+            args.add(kind)
+        }
+        val sql =
+            "SELECT * FROM ai_artifacts" +
+                (if (where.isEmpty()) "" else " WHERE " + where.joinToString(" AND ")) +
+                " ORDER BY updated_at DESC LIMIT 200"
+        val items = JSONArray()
+        rows(sql, args).forEach { r ->
+            val body = r["content"] ?: ""
+            items.put(
+                JSONObject()
+                    .put("id", r["id"])
+                    .put("bookId", r["book_id"])
+                    .put("kind", r["kind"])
+                    .put("scopeKey", r["scope_key"])
+                    .put("title", r["title"] ?: "")
+                    .put("content", body)
+                    .put("bodyMarkdown", body)
+                    .put("citationsJson", r["citations_json"] ?: "[]")
+                    .put("createdAt", number(r["created_at"]) ?: 0L)
+                    .put("updatedAt", number(r["updated_at"]) ?: 0L),
+            )
+        }
+        return JSONObject().put("ok", true).put("items", items)
+    }
+
+    private fun aiArtifactSave(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val idVal = jStr(payload, "id").ifBlank { java.util.UUID.randomUUID().toString() }
+        val bookId = text(payload, "bookId", 4096)
+        val kind = text(payload, "kind", 64)
+        val scopeKey = jStr(payload, "scopeKey", "")
+        val title = jStr(payload, "title", "").take(500)
+        val rawContent = if (payload.has("content")) jStr(payload, "content", "") else jStr(payload, "bodyMarkdown", "")
+        if (rawContent.isBlank() || rawContent.length > 512 * 1024) fail("invalid_payload")
+        val content = rawContent
+        val citationsJson = jStr(payload, "citationsJson", "[]")
+        val now = System.currentTimeMillis()
+        execute(
+            "INSERT OR REPLACE INTO ai_artifacts(id, book_id, kind, scope_key, title, content, citations_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            listOf(idVal, bookId, kind, scopeKey, title, content, citationsJson, jLong(payload, "createdAt", now), now),
+        )
+        return JSONObject().put("ok", true).put("id", idVal).put("updatedAt", now)
+    }
+
+    private fun aiArtifactDelete(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val idVal = id(payload)
+        execute("DELETE FROM ai_artifacts WHERE id=?", listOf(idVal))
+        return JSONObject().put("ok", true).put("removed", true)
+    }
+
     private fun identity(
         before: JSONObject,
         current: JSONObject,
@@ -911,6 +2015,46 @@ internal class NativeLibraryRepository(
     }
 
     companion object {
+        @Volatile private var fts5Probed = false
+        @Volatile private var fts5Supported = true
+
+        private fun jStr(o: JSONObject, k: String, def: String = ""): String =
+            if (o.has(k) && !o.isNull(k)) (o.get(k)?.toString() ?: def) else def
+
+        private fun jDouble(o: JSONObject, k: String, def: Double = 0.0): Double {
+            if (!o.has(k) || o.isNull(k)) return def
+            return when (val v = o.get(k)) {
+                is Number -> v.toDouble()
+                is String -> v.toDoubleOrNull() ?: def
+                else -> def
+            }
+        }
+
+        private fun jInt(o: JSONObject, k: String, def: Int = 0): Int = jDouble(o, k, def.toDouble()).toInt()
+
+        private fun jLong(o: JSONObject, k: String, def: Long = 0L): Long = jDouble(o, k, def.toDouble()).toLong()
+
+        private fun jBool(o: JSONObject, k: String, def: Boolean = false): Boolean {
+            if (!o.has(k) || o.isNull(k)) return def
+            return when (val v = o.get(k)) {
+                is Boolean -> v
+                is String -> v.equals("true", ignoreCase = true)
+                else -> def
+            }
+        }
+
+        private fun jObj(o: JSONObject, k: String): JSONObject? =
+            if (o.has(k) && !o.isNull(k)) o.get(k) as? JSONObject else null
+
+        private fun jArr(o: JSONObject, k: String): JSONArray? =
+            if (o.has(k) && !o.isNull(k)) o.get(k) as? JSONArray else null
+
+        private fun jArrStr(a: JSONArray, i: Int): String =
+            if (i in 0 until a.length()) (a.get(i)?.toString() ?: "") else ""
+
+        private fun encodeUriSegment(raw: String): String =
+            java.net.URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+
         private fun fail(code: String): Nothing = throw NativeStateFailure(code)
 
         private fun id(p: JSONObject) = text(p, "id", 4096).also { if (it.isEmpty()) fail("invalid_payload") }
@@ -1022,6 +2166,18 @@ internal class NativeLibraryRepository(
                 "note" to "note",
                 "color" to "color",
                 "createdAt" to "created_at",
+            )
+        private const val SLIM_BOOK_COLUMNS =
+            "id,title,author,format,file_name,language,publisher,publication_date,source_ref,file_availability,tags,classification,added_at,last_read_at,progress,source,reading_status,reading_seconds,pinned_at,kind,has_cover"
+        private val SUPPORTED_FORMATS = setOf("epub", "mobi", "pdf", "txt", "md", "markdown")
+        private val FORMAT_LABELS =
+            mapOf(
+                "epub" to "EPUB",
+                "pdf" to "PDF",
+                "mobi" to "MOBI",
+                "txt" to "TXT",
+                "md" to "Markdown",
+                "markdown" to "Markdown",
             )
         private const val ANNOTATION_SELECT = "SELECT a.*,b.title AS book_title,b.author AS book_author FROM annotations a LEFT JOIN books b ON b.id=a.book_id"
         private val SCHEMA =

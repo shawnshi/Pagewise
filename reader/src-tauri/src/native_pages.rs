@@ -68,6 +68,44 @@ pub async fn native_page(
 }
 
 #[tauri::command]
+pub async fn native_library_command(
+    app: tauri::AppHandle,
+    command: String,
+    payload: String,
+) -> Result<String, NativeStateError> {
+    if !matches!(
+        command.as_str(),
+        "searchKnowledge" | "aiArtifactList" | "aiArtifactSave" | "aiArtifactDelete"
+    ) {
+        return Err(error("unsupported_command"));
+    }
+    if payload.len() > 2 * 1024 * 1024 {
+        return Err(error("invalid_payload"));
+    }
+    let parsed: Value = serde_json::from_str(&payload).map_err(|_| error("invalid_payload"))?;
+    if !parsed.is_object() {
+        return Err(error("invalid_payload"));
+    }
+    let value: Value = tauri::async_runtime::spawn_blocking(move || {
+        app.state::<NativeStateHandle>()
+            .0
+            .run_mobile_plugin(
+                "library",
+                json!({ "command": command, "payload": parsed }),
+            )
+            .map_err(|failure| match failure {
+                PluginInvokeError::InvokeRejected(response) => NativeStateError {
+                    code: response.code.unwrap_or_else(|| "native_library_error".into()),
+                },
+                _ => error("unavailable"),
+            })
+    })
+    .await
+    .map_err(|_| error("unavailable"))??;
+    serde_json::to_string(&value).map_err(|_| error("invalid_response"))
+}
+
+#[tauri::command]
 pub async fn native_state(
     app: tauri::AppHandle,
     action: String,

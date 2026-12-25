@@ -452,7 +452,7 @@ internal class NativeLibraryPanel(
             state.manage = false
             state.selected.clear()
         }
-        ask("action.librarySessionGet") { result, error ->
+        ask("library.sessionGet") { result, error ->
             if (error == "native_pages_not_ready") {
                 if (defaults.length() == 0) {
                     defaults = JSONObject().put("page", 1).put("pageSize", 12).put("sortBy", "recent")
@@ -503,7 +503,7 @@ internal class NativeLibraryPanel(
 
         fun query() {
             ask(
-                "action.libraryPage",
+                "library.page",
                 JSONObject()
                     .put(
                         "mode",
@@ -547,7 +547,7 @@ internal class NativeLibraryPanel(
             }
         }
         if (persist && !reading) {
-            ask("action.librarySessionSave", JSONObject().put("session", session)) { _, error ->
+            ask("library.sessionSave", JSONObject().put("session", session)) { _, error ->
                 if (token != epoch) return@ask
                 if (error != null) {
                     loading = false
@@ -684,7 +684,7 @@ internal class NativeLibraryPanel(
             }
             status.text = tr("正在加载此前页面：", "Loading preceding pages: ") + "$page / $lastPage"
             ask(
-                "action.libraryPage",
+                "library.page",
                 JSONObject()
                     .put(
                         "mode",
@@ -1469,53 +1469,227 @@ internal class NativeLibraryPanel(
         activeBooksCardBuilder = cardBuilder
         activeBooksReturnTargetFound = false
 
+        // D1: Typed reusable ViewHolder — zero removeAllViews() inside bindItemView.
+        class BookSlotHolder(
+            val root: LinearLayout,
+            val check: CheckBox,
+            val row: LinearLayout,
+            val coverBox: android.widget.FrameLayout,
+            val coverImage: ImageView,
+            val coverFallback: TextView,
+            val titleView: TextView,
+            val metaView: TextView,
+            val progressBar: View,
+            val progressFill: View,
+            val ctaBtn: Button,
+            val detailBtn: Button,
+            val bgColor: Int,
+        ) {
+            var boundBook: JSONObject? = null
+            var boundId: String = ""
+        }
+
         val adapter =
             booksAdapter
                 ?: NativeRecyclerAdapter(
-                    createItemView = { _, _ -> column() },
-                    bindItemView = { holder, item ->
-                        val wrapper = holder.contentView as LinearLayout
-                        wrapper.removeAllViews()
-                        val view = item.payload as? JSONObject ?: return@NativeRecyclerAdapter
-                        val id = item.id
-                        val hasCompleteFields = view.has("fileName")
+                    createItemView = { _, viewType ->
+                        val isGrid = viewType == 1
+                        val bg = surfaceBg()
+                        val wrapper = column()
                         val check =
                             CheckBox(activity).apply {
-                                text = tr("选择", "Select") + " · " + view.optString("title")
                                 setTextColor(ink)
-                                isChecked = id in state.selected
                                 visibility = View.GONE
-                                setOnCheckedChangeListener { _, checked ->
-                                    if (!canAct()) return@setOnCheckedChangeListener
-                                    if (checked) state.selected.add(id) else state.selected.remove(id)
-                                    selectionStatus.text = tr("已选择", "Selected") + " ${state.selected.size}"
-                                    wrapper.getChildAt(wrapper.childCount - 1)?.isSelected = checked
-                                }
                             }
                         wrapper.addView(check)
-                        val builder = activeBooksCardBuilder ?: makeCard
-                        val card =
-                            builder(view, {
-                                if (!view.optBoolean("supported", true)) {
-                                    status.text =
-                                        tr("此旧格式已停止阅读支持；元数据保留。", "This legacy format is no longer readable; metadata is retained.")
-                                } else {
-                                    remember(id) { openReader(view) }
-                                }
-                            }, {
-                                if (state.manage) {
-                                    if (canAct()) check.isChecked = !check.isChecked
-                                } else {
-                                    remember(id) { openDetails(view) }
-                                }
-                            })
-                        wrapper.addView(card)
+                        val cardRoot =
+                            column().apply {
+                                isFocusable = true
+                                isClickable = true
+                                setPadding(NativeUi.dp(activity, 4), NativeUi.dp(activity, 10), NativeUi.dp(activity, 4), NativeUi.dp(activity, 10))
+                                background =
+                                    if (isGrid) {
+                                        android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+                                    } else {
+                                        NativeUi.bookRowBackground(activity, bg, false)
+                                    }
+                            }
+                        val coverBox =
+                            android.widget.FrameLayout(activity).apply {
+                                background = NativeUi.hairlineShape(activity, bg, true)
+                                clipToOutline = true
+                            }
+                        val fallbackTitle =
+                            TextView(activity).apply {
+                                textSize = if (isGrid) 12f else 10.5f
+                                setTextColor(ink)
+                                gravity = android.view.Gravity.CENTER
+                                maxLines = if (isGrid) 4 else 3
+                                setPadding(NativeUi.dp(activity, 6), NativeUi.dp(activity, 8), NativeUi.dp(activity, 6), NativeUi.dp(activity, 8))
+                            }
+                        val coverImg = ImageView(activity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+                        coverBox.addView(fallbackTitle, android.widget.FrameLayout.LayoutParams(-1, -1))
+                        coverBox.addView(coverImg, android.widget.FrameLayout.LayoutParams(-1, -1))
+
+                        val titleView =
+                            TextView(activity).apply {
+                                textSize = if (isGrid) 14.5f else 16f
+                                setTextColor(ink)
+                                setTypeface(NativeUi.editorialTypeface(true), android.graphics.Typeface.BOLD)
+                                maxLines = 2
+                                ellipsize = android.text.TextUtils.TruncateAt.END
+                            }
+                        val metaView =
+                            TextView(activity).apply {
+                                textSize = 12f
+                                setTextColor(NativeUi.secondary(bg))
+                                typeface = NativeUi.monoTypeface(false)
+                                fontFeatureSettings = "tnum"
+                                maxLines = 1
+                                ellipsize = android.text.TextUtils.TruncateAt.END
+                            }
+                        val progressFill =
+                            View(activity).apply {
+                                setBackgroundColor(ink)
+                            }
+                        val progressBar =
+                            LinearLayout(activity).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                setBackgroundColor(NativeUi.divider(bg))
+                                visibility = View.GONE
+                                addView(progressFill, LinearLayout.LayoutParams(0, NativeUi.dp(activity, 3), 0f))
+                                addView(View(activity), LinearLayout.LayoutParams(0, NativeUi.dp(activity, 3), 1f))
+                            }
+                        val ctaBtn =
+                            NativeUi.outlinedActionButton(activity, tr("阅读", "Read"), ink, bg) {}
+                        val detailBtn =
+                            NativeUi.outlinedActionButton(activity, tr("详情", "Details"), ink, bg) {}
+
+                        if (isGrid) {
+                            cardRoot.addView(coverBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeUi.dp(activity, 196)).apply { bottomMargin = NativeUi.dp(activity, 6) })
+                            cardRoot.addView(progressBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeUi.dp(activity, 3)).apply { bottomMargin = NativeUi.dp(activity, 6) })
+                            cardRoot.addView(titleView)
+                            cardRoot.addView(metaView)
+                            val gridActions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.END }
+                            detailBtn.text = "ⓘ"
+                            detailBtn.minWidth = NativeUi.dp(activity, 48)
+                            detailBtn.minimumWidth = NativeUi.dp(activity, 48)
+                            detailBtn.minHeight = NativeUi.dp(activity, 48)
+                            detailBtn.minimumHeight = NativeUi.dp(activity, 48)
+                            gridActions.addView(detailBtn)
+                            cardRoot.addView(gridActions)
+                        } else {
+                            val hRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+                            hRow.addView(coverBox, LinearLayout.LayoutParams(NativeUi.dp(activity, 58), NativeUi.dp(activity, 78)).apply { marginEnd = NativeUi.dp(activity, 14) })
+                            val infoCol = column()
+                            infoCol.addView(titleView)
+                            infoCol.addView(metaView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = NativeUi.dp(activity, 3) })
+                            infoCol.addView(progressBar, LinearLayout.LayoutParams(NativeUi.dp(activity, 120), NativeUi.dp(activity, 3)).apply { topMargin = NativeUi.dp(activity, 6) })
+                            hRow.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                            ctaBtn.minHeight = NativeUi.dp(activity, 48)
+                            ctaBtn.minimumHeight = NativeUi.dp(activity, 48)
+                            hRow.addView(ctaBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = NativeUi.dp(activity, 10) })
+                            cardRoot.addView(hRow)
+                        }
+                        wrapper.addView(cardRoot)
+                        wrapper.tag =
+                            BookSlotHolder(
+                                root = wrapper,
+                                check = check,
+                                row = cardRoot,
+                                coverBox = coverBox,
+                                coverImage = coverImg,
+                                coverFallback = fallbackTitle,
+                                titleView = titleView,
+                                metaView = metaView,
+                                progressBar = progressBar,
+                                progressFill = progressFill,
+                                ctaBtn = ctaBtn,
+                                detailBtn = detailBtn,
+                                bgColor = bg,
+                            )
+                        wrapper
+                    },
+                    bindItemView = { holder, item ->
+                        val slot = holder.contentView?.tag as? BookSlotHolder ?: return@NativeRecyclerAdapter
+                        val view = item.payload as? JSONObject ?: return@NativeRecyclerAdapter
+                        val id = item.id
+                        slot.boundBook = view
+                        slot.boundId = id
+                        val hasCompleteFields = view.has("fileName")
+                        val isSelected = id in state.selected
+                        slot.check.setOnCheckedChangeListener(null)
+                        slot.check.text = tr("选择", "Select") + " · " + view.optString("title")
+                        slot.check.isChecked = isSelected
+                        slot.check.visibility = if (state.manage) View.VISIBLE else View.GONE
+                        slot.check.setOnCheckedChangeListener { _, checked ->
+                            if (!canAct()) return@setOnCheckedChangeListener
+                            if (checked) state.selected.add(id) else state.selected.remove(id)
+                            selectionStatus.text = tr("已选择", "Selected") + " ${state.selected.size}"
+                            slot.row.isSelected = checked
+                        }
+                        slot.row.isSelected = isSelected
+                        slot.titleView.text = view.optString("title")
+                        slot.coverFallback.text = view.optString("title")
+                        val author = view.optString("author").takeUnless { it.isBlank() || it == "null" } ?: tr("未知作者", "Unknown author")
+                        val fmt = view.optString("format").uppercase()
+                        val hasProgress = !view.isNull("progress") && view.optDouble("progress").isFinite()
+                        val pct = if (hasProgress) (view.optDouble("progress").coerceIn(0.0, 1.0) * 100).toInt() else 0
+                        val metaParts = mutableListOf(author)
+                        if (fmt.isNotEmpty()) metaParts.add(fmt)
+                        if (pct > 0) metaParts.add("$pct%")
+                        if (!view.isNull("pinnedAt") && view.optLong("pinnedAt", 0L) > 0L) metaParts.add(tr("置顶", "Pinned"))
+                        slot.metaView.text = metaParts.joinToString(" · ")
+                        if (pct > 0) {
+                            slot.progressBar.visibility = View.VISIBLE
+                            val fillLp = slot.progressFill.layoutParams as LinearLayout.LayoutParams
+                            fillLp.weight = pct.toFloat()
+                            slot.progressFill.layoutParams = fillLp
+                            val pb = slot.progressBar as LinearLayout
+                            val emptyLp = pb.getChildAt(1).layoutParams as LinearLayout.LayoutParams
+                            emptyLp.weight = (100 - pct).toFloat()
+                            pb.getChildAt(1).layoutParams = emptyLp
+                        } else {
+                            slot.progressBar.visibility = View.GONE
+                        }
+                        val targetW = if (item.viewType == 1) 180 else 116
+                        val targetH = if (item.viewType == 1) 240 else 156
+                        NativeEinkCoverPipeline.bindCover(
+                            slot.coverImage,
+                            slot.coverFallback,
+                            id,
+                            view.optString("coverPath"),
+                            targetW,
+                            targetH,
+                            repaint,
+                        )
+                        val openAction = {
+                            if (!view.optBoolean("supported", true)) {
+                                status.text = tr("此旧格式已停止阅读支持；元数据保留。", "This legacy format is no longer readable; metadata is retained.")
+                            } else {
+                                remember(id) { openReader(view) }
+                            }
+                        }
+                        val detailAction = {
+                            if (state.manage) {
+                                if (canAct()) slot.check.isChecked = !slot.check.isChecked
+                            } else {
+                                remember(id) { openDetails(view) }
+                            }
+                        }
+                        slot.ctaBtn.text = if (reading || pct > 0) tr("继续", "Continue") else tr("阅读", "Read")
+                        slot.ctaBtn.visibility = if (state.manage || item.viewType == 1) View.GONE else View.VISIBLE
+                        slot.ctaBtn.setOnClickListener { openAction() }
+                        slot.detailBtn.setOnClickListener { detailAction() }
+                        slot.row.setOnClickListener {
+                            if (item.viewType == 1 && !state.manage) openAction() else detailAction()
+                        }
                         if (hasCompleteFields && state.returnToId == id && !activeBooksReturnTargetFound) {
                             activeBooksReturnTargetFound = true
                             val targetToken = activeBooksToken
-                            card.post {
-                                if (!closed && targetToken == epoch && card.isAttachedToWindow) {
-                                    card.requestRectangleOnScreen(Rect(0, 0, card.width, card.height), true)
+                            slot.row.post {
+                                if (!closed && targetToken == epoch && slot.row.isAttachedToWindow) {
+                                    slot.row.requestRectangleOnScreen(Rect(0, 0, slot.row.width, slot.row.height), true)
                                     state.returnToId = ""
                                 }
                             }
@@ -2059,7 +2233,7 @@ internal class NativeLibraryPanel(
         val all = mutableListOf<String>()
 
         fun next() {
-            ask("action.librarySelectionPage", JSONObject().put("token", token).put("offset", all.size).put("limit", 500)) { value, error ->
+            ask("library.selectionPage", JSONObject().put("token", token).put("offset", all.size).put("limit", 500)) { value, error ->
                 if (error != null || value == null) {
                     done(null, error ?: "invalid_response")
                     return@ask
@@ -2122,7 +2296,7 @@ internal class NativeLibraryPanel(
                 session.toString(),
             ).put("orderedBookIds", JSONArray()).put("lastViewedBookId", id).put("returnedFromReader", true)
         val payload = JSONObject().put("session", p).put("selectionToken", current.getString("selectionToken"))
-        ask("action.librarySessionSave", payload) { _, failure ->
+        ask("library.sessionSave", payload) { _, failure ->
             navigating = false
             if (token != epoch || !canAct()) return@ask
             if (failure != null) {
@@ -2311,7 +2485,7 @@ internal class NativeLibraryPanel(
                 if (operation == "pin" && succeeded > 0) {
                     state.library.put("orderedBookIds", JSONArray())
                     settled(
-                        "action.librarySessionSave",
+                        "library.sessionSave",
                         JSONObject().put("session", JSONObject().put("orderedBookIds", JSONArray())),
                     ) { _, error -> finish(error) }
                 } else {

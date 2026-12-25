@@ -45,6 +45,11 @@ internal class NativeManagementHost(
 
     fun isColdStarted(): Boolean = coldStarted
 
+    fun reattachOverlayIfVisible() {
+        requireMain()
+        pages.reattachIfVisible()
+    }
+
     fun coldStartLibrary() {
         requireMain()
         if (ready || coldStarted) return
@@ -65,6 +70,7 @@ internal class NativeManagementHost(
         ready = true
         val session = UUID.randomUUID().toString()
         visibility.beginSession(session)
+        main.post { if (!closed && ready) pages.onWebReady() }
         if (!pendingWebNavigation.isNullOrEmpty()) {
             main.post {
                 val pendingPath = pendingWebNavigation
@@ -186,8 +192,8 @@ internal class NativeManagementHost(
             }
             return ""
         }
-        // Only routes backed purely by native storage render before WebView ready;
-        // /book/..., /stats, /settings, and /read/... queue in pendingWebNavigation.
+        // Pure-Kotlin routes backed by NativeLibraryRepository render immediately before WebView ready;
+        // only /read/... requires WebView mount.
         return when (base) {
             "/library" -> {
                 pages.show("library", JSONObject())
@@ -204,11 +210,28 @@ internal class NativeManagementHost(
                 pages.show("annotations", params)
                 true
             }
+            "/stats" -> {
+                pages.show("stats", JSONObject())
+                true
+            }
+            "/settings" -> {
+                pages.show("settings", JSONObject())
+                true
+            }
             "/manual" -> {
                 pages.show("manual", JSONObject())
                 true
             }
-            else -> false
+            else -> {
+                if (base.startsWith("/book/")) {
+                    val bookId = android.net.Uri.decode(base.removePrefix("/book/").substringBefore('/'))
+                    if (bookId.isNotEmpty()) {
+                        pages.show("book", JSONObject().put("id", bookId))
+                        return true
+                    }
+                }
+                false
+            }
         }
     }
 

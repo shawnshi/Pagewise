@@ -214,18 +214,39 @@ async function copyNotesMarkdown() {
   }
 }
 
-function exportNotesMarkdown() {
+async function exportNotesMarkdown() {
   if (!book.value) return
   const md = buildLocalAnnotationMarkdown(book.value, annotations.value, synthesisResult.value)
-  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
   const safeTitle = (book.value.title || '读书笔记').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40)
-  a.download = `${safeTitle}-读书笔记.md`
-  a.click()
-  URL.revokeObjectURL(url)
-  toast(t('readingManager.exportedSuccess'), 'success', 2000)
+  try {
+    const { exportTextToDevice } = await import('../services/archiveExport')
+    const status = await exportTextToDevice(`${safeTitle}-读书笔记.md`, md, 'text/markdown;charset=utf-8')
+    if (status === 'saved') toast(t('readingManager.exportedSuccess'), 'success', 2000)
+  } catch (err: any) {
+    toast(err?.message || t('bookMetadata.error'), 'error')
+  }
+}
+
+async function exportAcademic(format: 'obsidian' | 'bib' | 'csl' | 'anki') {
+  if (!book.value) return
+  try {
+    const mod = await import('../services/academicExport')
+    const status = format === 'obsidian'
+      ? await mod.exportObsidianNote(book.value, annotations.value)
+      : format === 'bib'
+        ? await mod.exportBibTeXFile(book.value)
+        : format === 'csl'
+          ? await mod.exportCslJsonFile(book.value)
+          : await mod.exportAnkiDeck(book.value, annotations.value)
+    if (status === 'saved') toast(t('readingManager.exportedSuccess'), 'success', 2000)
+  } catch (err: any) {
+    toast(err?.message || t('bookMetadata.error'), 'error')
+  }
+}
+
+function jumpToAnnotationById(id: string) {
+  const hit = annotations.value.find(a => a.id === id)
+  if (hit?.cfi) jumpToAnnotationCfi(hit.cfi)
 }
 
 function jumpToAnnotationCfi(cfi: string) {
@@ -715,6 +736,9 @@ const recommendationCount = ref<number | null>(null)
           <button type="button" class="btn btn-sm" @click="exportNotesMarkdown">
             {{ t('readingManager.exportMarkdownBtn') }}
           </button>
+          <button type="button" class="btn btn-sm" @click="exportAcademic('obsidian')">Obsidian</button>
+          <button type="button" class="btn btn-sm" @click="exportAcademic('bib')">BibTeX</button>
+          <button type="button" class="btn btn-sm" @click="exportAcademic('anki')">Anki</button>
           <div v-if="recordsTotalPages > 1" class="pager-controls ml-auto">
             <button type="button" class="btn btn-sm" :disabled="recordsPage <= 1" @click="recordsPage--">‹</button>
             <span class="pager-num">{{ recordsPage }} / {{ recordsTotalPages }}</span>
@@ -733,6 +757,17 @@ const recommendationCount = ref<number | null>(null)
             <div v-for="(theme, tIdx) in synthesisResult.themes" :key="tIdx" class="theme-cluster-item">
               <strong>{{ tIdx + 1 }}. {{ theme.title }}</strong>
               <p>{{ theme.insight }}</p>
+              <div v-if="theme.annotationIds?.length" class="theme-citations">
+                <button
+                  v-for="(aid, aIdx) in theme.annotationIds"
+                  :key="aid"
+                  type="button"
+                  class="link-jump-btn"
+                  @click="jumpToAnnotationById(aid)"
+                >
+                  [引用 {{ aIdx + 1 }}]
+                </button>
+              </div>
             </div>
           </div>
 

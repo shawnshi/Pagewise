@@ -7,6 +7,9 @@ export interface NativeSpeechFeed {
   next(): Promise<NativeSpeechRecord | null>
   expectedUnits?: number
   resumeFromCheckpoint?: boolean
+  /** Opt-in D5 streaming mode: commits initial batch immediately (<150ms), then appends remaining batches via `appendStream`. */
+  streaming?: boolean
+  initialBatchUnits?: number
   drainCoverage?(): number[]
   startKey?(): string
 }
@@ -33,9 +36,27 @@ export type NativeSpeechTransport = (action: string, payload: Record<string, unk
 const transport: NativeSpeechTransport = (action, payload) => invoke('system_tts_session', { action, payload })
 const failure = (code: string) => Object.assign(new Error(code), { code })
 
+const STREAM_FINGERPRINT_WINDOW = 128 * 1024
+
 export async function speechSourceVersion(blob: Blob, extractor: string): Promise<string> {
   // Source content, not mutable reading metadata or provider mtime hints.
-  const hash = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
+  // For large books (>256 KB), use an O(1) 128 KB head + 128 KB tail + 8-byte size fingerprint (D5)
+  // so 50-200 MB files never buffer entirely into JS RAM.
+  let payload: ArrayBuffer
+  if (blob.size > STREAM_FINGERPRINT_WINDOW * 2) {
+    const [headBuf, tailBuf] = await Promise.all([
+      blob.slice(0, STREAM_FINGERPRINT_WINDOW).arrayBuffer(),
+      blob.slice(blob.size - STREAM_FINGERPRINT_WINDOW, blob.size).arrayBuffer(),
+    ])
+    const combined = new Uint8Array(headBuf.byteLength + tailBuf.byteLength + 8)
+    combined.set(new Uint8Array(headBuf), 0)
+    combined.set(new Uint8Array(tailBuf), headBuf.byteLength)
+    new DataView(combined.buffer).setFloat64(headBuf.byteLength + tailBuf.byteLength, blob.size, false)
+    payload = combined.buffer
+  } else {
+    payload = await blob.arrayBuffer()
+  }
+  const hash = await crypto.subtle.digest('SHA-256', payload)
   return `${extractor}:${Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('')}`
 }
 
@@ -152,32 +173,72 @@ export class NativeSpeechSession {
       if (begun.committed && begun.count > 0 && begun.index >= begun.count) { this.preparing = false; return 'finished' }
       let count = 0
       let items: NativeSpeechRecord[] = []
-      const flush = async () => {
+      const flush = async (action: 'append' | 'appendStream' = 'append') => {
         const coverage = feed.drainCoverage?.() ?? []
         if (!items.length && !coverage.length) return
         const batch = items; items = []
-        const next = await this.command('append', { offset: count, items: batch, coverage }, epoch)
+        const next = await this.command(action, { offset: count, items: batch, coverage }, epoch)
         current(); count = next.count
       }
-      for (;;) {
+      if (feed.streaming) {
+        const initialTarget = Math.max(1, feed.initialBatchUnits ?? 2)
+        const targetStart = startKey
+        let foundStart = !targetStart
+        let eof = false
+        for (;;) {
+          current()
+          const item = await feed.next(); current()
+          if (!item) { eof = true; break }
+          if (item.text.length > 4000) throw failure('invalid_sentence')
+          items.push(item)
+          if (targetStart && item.key === targetStart) foundStart = true
+          if (foundStart && items.length >= initialTarget) break
+          if (items.length >= 100) { await flush('append'); await new Promise(resolve => setTimeout(resolve, 0)) }
+        }
+        await flush('append'); current()
+        await this.command('commit', { ...this.desired, startKey: feed.startKey?.() ?? startKey, count, autoplay: false, streaming: true }, epoch)
+        current(); this.preparing = false
+        await this.command('configure', { ...this.desired }, epoch)
         current()
-        // Yield between batches. Never keep the full book's text in JS memory.
-        const item = await feed.next(); current()
-        if (!item) break
-        if (item.text.length > 4000) throw failure('invalid_sentence')
-        items.push(item)
-        if (items.length >= 100) { await flush(); await new Promise(resolve => setTimeout(resolve, 0)) }
+        if (!this.paused && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) await this.command('resume', {}, epoch)
+        current()
+        const streamRest = (async () => {
+          if (eof) return
+          for (;;) {
+            if (epoch !== this.epoch || !this.snapshot) return
+            const item = await feed.next()
+            if (!item || epoch !== this.epoch) break
+            if (item.text.length > 4000) break
+            items.push(item)
+            if (items.length >= 100) {
+              await flush('appendStream')
+              await new Promise(resolve => setTimeout(resolve, 0))
+            }
+          }
+          if (epoch === this.epoch && this.snapshot) await flush('appendStream')
+        })()
+        void streamRest.catch(err => console.warn('Native speech background stream stopped', err))
+      } else {
+        for (;;) {
+          current()
+          // Yield between batches. Never keep the full book's text in JS memory.
+          const item = await feed.next(); current()
+          if (!item) break
+          if (item.text.length > 4000) throw failure('invalid_sentence')
+          items.push(item)
+          if (items.length >= 100) { await flush('append'); await new Promise(resolve => setTimeout(resolve, 0)) }
+        }
+        await flush('append'); current()
+        // Commit only publishes a paused queue. Pause/Resume/settings can change
+        // while its ACK is in flight; never bake an old play intent into commit.
+        await this.command('commit', { ...this.desired, startKey: feed.startKey?.() ?? startKey, count, autoplay: false }, epoch)
+        current(); this.preparing = false
+        await this.command('configure', { ...this.desired }, epoch)
+        current()
+        // A hidden/rebuilt page cannot turn its old start gesture into playback.
+        if (!this.paused && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) await this.command('resume', {}, epoch)
+        current()
       }
-      await flush(); current()
-      // Commit only publishes a paused queue. Pause/Resume/settings can change
-      // while its ACK is in flight; never bake an old play intent into commit.
-      await this.command('commit', { ...this.desired, startKey: feed.startKey?.() ?? startKey, count, autoplay: false }, epoch)
-      current(); this.preparing = false
-      await this.command('configure', { ...this.desired }, epoch)
-      current()
-      // A hidden/rebuilt page cannot turn its old start gesture into playback.
-      if (!this.paused && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) await this.command('resume', {}, epoch)
-      current()
       if (this.snapshot?.state === 'finished') return 'finished'
       const completed = new Promise<'finished' | 'stopped'>((resolve, reject) => { this.done = resolve; this.failed = reject })
       this.watch()

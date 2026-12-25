@@ -52,6 +52,8 @@ internal class NativeSettingsPanel(
     private val navSummaryUpdaters = linkedMapOf<String, () -> Unit>()
     private val groupBuilders = linkedMapOf<String, () -> Unit>()
     private var feedbackEpoch = 0L
+    private var waitingForWebReady = false
+    private var retrySchemaLoader: (() -> Unit)? = null
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     private fun tr(
@@ -139,6 +141,8 @@ internal class NativeSettingsPanel(
         )
         root.addView(recRow)
         val applySchema: (JSONObject) -> Unit = { schema ->
+            waitingForWebReady = false
+            retrySchemaLoader = null
             cachedSchemaJson = schema
             groupBuilders.clear()
             root.removeAllViews()
@@ -658,19 +662,66 @@ internal class NativeSettingsPanel(
             feedbackView.visibility = View.GONE
             repaint()
         }
+        val retryRow =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.START
+                visibility = View.GONE
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(8) }
+            }
+        var loadSchemaFn: (() -> Unit)? = null
+        val retryBtn =
+            button(tr("重试", "Retry")) {
+                retryRow.visibility = View.GONE
+                status.text = tr("正在加载设置定义…", "Loading settings schema…")
+                loadSchemaFn?.invoke()
+            }.apply {
+                textSize = 13f
+                setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(6))
+            }
+        retryRow.addView(retryBtn)
+        root.addView(retryRow)
+        val loadSchema: () -> Unit = {
+            perform("settingsSchema", JSONObject(), { schema ->
+                applySchema(schema)
+                inspectRecoveryStateQuietly()
+            }) { code ->
+                if (code == "native_pages_not_ready") {
+                    waitingForWebReady = true
+                    status.text = tr("正在初始化设置引擎…", "Initializing settings…")
+                    retryRow.visibility = View.GONE
+                    mainHandler.postDelayed({
+                        if (!closed && waitingForWebReady) {
+                            retryRow.visibility = View.VISIBLE
+                            repaint()
+                        }
+                    }, 8000L)
+                } else {
+                    waitingForWebReady = false
+                    status.text = tr("设置定义加载失败：", "Schema load failed: ") + code
+                    retryRow.visibility = View.VISIBLE
+                }
+            }
+        }
+        loadSchemaFn = loadSchema
+        retrySchemaLoader = loadSchema
         val cached = cachedSchemaJson
         if (cached != null) {
             applySchema(cached)
             inspectRecoveryStateQuietly()
         } else {
-            perform("settingsSchema", JSONObject(), { schema ->
-                applySchema(schema)
-                inspectRecoveryStateQuietly()
-            }) { code ->
-                status.text = tr("设置定义加载失败：", "Schema load failed: ") + code
-            }
+            loadSchema()
         }
         return root
+    }
+
+    fun onWebReady() {
+        activity.runOnUiThread {
+            if (!closed && waitingForWebReady && !busy) {
+                waitingForWebReady = false
+                retrySchemaLoader?.invoke()
+            }
+        }
     }
 
     private fun inspectRecoveryStateQuietly() {
@@ -1196,9 +1247,43 @@ internal class NativeSettingsPanel(
                 )
             }
             section.addView(presetRow)
+            var coldLabelView: TextView? = null
+            var warmLabelView: TextView? = null
+            var coldGaugeContainer: LinearLayout? = null
+            var warmGaugeContainer: LinearLayout? = null
+            var coldDecBtn: Button? = null
+            var coldIncBtn: Button? = null
+            var warmDecBtn: Button? = null
+            var warmIncBtn: Button? = null
+            fun updateLightGaugeInPlace(
+                isWarm: Boolean,
+                nextPercent: Int,
+                enabled: Boolean,
+            ) {
+                val label = if (isWarm) coldLabelView.let { warmLabelView } else coldLabelView
+                val container = if (isWarm) warmGaugeContainer else coldGaugeContainer
+                val decBtn = if (isWarm) warmDecBtn else coldDecBtn
+                val incBtn = if (isWarm) warmIncBtn else coldIncBtn
+                label?.text =
+                    if (isWarm) tr("暖光 $nextPercent%", "Warm $nextPercent%")
+                    else tr("冷光 $nextPercent%", "Cold $nextPercent%")
+                decBtn?.isEnabled = nextPercent > 0
+                incBtn?.isEnabled = nextPercent < 100
+                container?.let { host ->
+                    host.removeAllViews()
+                    host.addView(
+                        ui.editorialFrontLightGauge(nextPercent, enabled),
+                        LinearLayout.LayoutParams(-1, -2),
+                    )
+                }
+            }
+            var curCold = cold
+            var curWarm = warm
+            var curFlEnabled = flEnabled
             fun lightGaugeRow(
                 labelText: String,
                 percent: Int,
+                isWarm: Boolean,
                 onDec: () -> Unit,
                 onInc: () -> Unit,
             ): LinearLayout =
@@ -1206,49 +1291,70 @@ internal class NativeSettingsPanel(
                     orientation = LinearLayout.HORIZONTAL
                     gravity = android.view.Gravity.CENTER_VERTICAL
                     setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
-                    addView(
+                    val labelView =
                         TextView(activity).apply {
                             text = labelText
                             textSize = 13f
                             typeface = NativeUi.monoTypeface(true)
                             fontFeatureSettings = "tnum"
                             setTextColor(ui.primary)
-                        },
-                        LinearLayout.LayoutParams(ui.dp(76), -2),
-                    )
+                        }
+                    val gaugeSlot =
+                        LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            addView(
+                                ui.editorialFrontLightGauge(percent, curFlEnabled),
+                                LinearLayout.LayoutParams(-1, -2),
+                            )
+                        }
+                    val decBtn =
+                        NativeUi.outlinedActionButton(activity, "−$frontLightStep%", ink, this@NativeSettingsPanel.background) { onDec() }.apply {
+                            isEnabled = percent > 0
+                            fontFeatureSettings = "tnum"
+                        }
+                    val incBtn =
+                        NativeUi.outlinedActionButton(activity, "+$frontLightStep%", ink, this@NativeSettingsPanel.background) { onInc() }.apply {
+                            isEnabled = percent < 100
+                            fontFeatureSettings = "tnum"
+                        }
+                    if (isWarm) {
+                        warmLabelView = labelView
+                        warmGaugeContainer = gaugeSlot
+                        warmDecBtn = decBtn
+                        warmIncBtn = incBtn
+                    } else {
+                        coldLabelView = labelView
+                        coldGaugeContainer = gaugeSlot
+                        coldDecBtn = decBtn
+                        coldIncBtn = incBtn
+                    }
+                    addView(labelView, LinearLayout.LayoutParams(ui.dp(76), -2))
                     addView(
-                        ui.editorialFrontLightGauge(percent, flEnabled),
+                        gaugeSlot,
                         LinearLayout.LayoutParams(0, -2, 1f).apply {
                             marginStart = ui.dp(8)
                             marginEnd = ui.dp(10)
                         },
                     )
-                    addView(
-                        NativeUi.outlinedActionButton(activity, "−$frontLightStep%", ink, this@NativeSettingsPanel.background) { onDec() }.apply {
-                            isEnabled = percent > 0
-                            fontFeatureSettings = "tnum"
-                        },
-                        LinearLayout.LayoutParams(-2, -2).apply { marginEnd = ui.dp(6) },
-                    )
-                    addView(
-                        NativeUi.outlinedActionButton(activity, "+$frontLightStep%", ink, this@NativeSettingsPanel.background) { onInc() }.apply {
-                            isEnabled = percent < 100
-                            fontFeatureSettings = "tnum"
-                        },
-                    )
+                    addView(decBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = ui.dp(6) })
+                    addView(incBtn)
                 }
             section.addView(
                 lightGaugeRow(
                     tr("冷光 $cold%", "Cold $cold%"),
                     cold,
+                    false,
                     {
-                        bridge?.setColdLightPercent((cold - frontLightStep).coerceIn(0, 100))
-                        refreshEinkSection()
+                        curCold = (curCold - frontLightStep).coerceIn(0, 100)
+                        bridge?.setColdLightPercent(curCold)
+                        updateLightGaugeInPlace(false, curCold, curFlEnabled)
                     },
                     {
+                        curFlEnabled = true
+                        curCold = (curCold + frontLightStep).coerceIn(0, 100)
                         bridge?.setFrontLightEnabled(true)
-                        bridge?.setColdLightPercent((cold + frontLightStep).coerceIn(0, 100))
-                        refreshEinkSection()
+                        bridge?.setColdLightPercent(curCold)
+                        updateLightGaugeInPlace(false, curCold, curFlEnabled)
                     },
                 ),
             )
@@ -1257,14 +1363,18 @@ internal class NativeSettingsPanel(
                     lightGaugeRow(
                         tr("暖光 $warm%", "Warm $warm%"),
                         warm,
+                        true,
                         {
-                            bridge?.setWarmLightPercent((warm - frontLightStep).coerceIn(0, 100))
-                            refreshEinkSection()
+                            curWarm = (curWarm - frontLightStep).coerceIn(0, 100)
+                            bridge?.setWarmLightPercent(curWarm)
+                            updateLightGaugeInPlace(true, curWarm, curFlEnabled)
                         },
                         {
+                            curFlEnabled = true
+                            curWarm = (curWarm + frontLightStep).coerceIn(0, 100)
                             bridge?.setFrontLightEnabled(true)
-                            bridge?.setWarmLightPercent((warm + frontLightStep).coerceIn(0, 100))
-                            refreshEinkSection()
+                            bridge?.setWarmLightPercent(curWarm)
+                            updateLightGaugeInPlace(true, curWarm, curFlEnabled)
                         },
                     ),
                 )
@@ -2261,6 +2371,8 @@ internal class NativeSettingsPanel(
 
     fun close() {
         closed = true
+        waitingForWebReady = false
+        retrySchemaLoader = null
         val parent = recoveryParent
         subDialog?.dismiss()
         subDialog = null

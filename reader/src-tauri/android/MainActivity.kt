@@ -77,7 +77,16 @@ class MainActivity : TauriActivity() {
     }
 
     internal fun repaintManagementSurface() {
-        onyxBridge?.scheduleOverlayRepaint(nativeBackView, "GU", 120)
+        onyxBridge?.repaintSurfaceImmediate(nativeBackView, "regal")
+    }
+
+    internal fun pulseViewDirtyRect(
+        view: android.view.View,
+        mode: String = "du",
+    ) {
+        val b = onyxBridge ?: return
+        if (view.width <= 0 || view.height <= 0) return
+        b.pulseDirtyRect(view, 0, 0, view.width, view.height, mode)
     }
 
     private var nativeBackDispatching = false
@@ -193,6 +202,7 @@ class MainActivity : TauriActivity() {
         super.onResume()
         readerWindow.resume()
         applyReaderWindowState()
+        managementHost?.reattachOverlayIfVisible()
         if (wasPaused) {
             wasPaused = false
             onyxBridge?.scheduleOverlayRepaint(nativeBackView, "gc", 120)
@@ -241,6 +251,12 @@ class MainActivity : TauriActivity() {
         nativeBackCallback.remove()
         onBackPressedDispatcher.addCallback(this, nativeBackCallback)
         webView.addJavascriptInterface(InsetsBridge(), "LightReadInsets")
+        managementHost?.reattachOverlayIfVisible()
+        webView.post {
+            if (!isDestroyed && !isFinishing) {
+                managementHost?.reattachOverlayIfVisible()
+            }
+        }
 
         ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
             val bars =
@@ -456,6 +472,22 @@ class MainActivity : TauriActivity() {
         fun setWarmLight(percent: Int): String = onyxBridge?.setWarmLightPercent(percent) ?: "{}"
 
         @JavascriptInterface
+        fun pulseEpdDirtyRect(
+            cssX: Float,
+            cssY: Float,
+            cssW: Float,
+            cssH: Float,
+            mode: String,
+        ) {
+            runOnUiThread { onyxBridge?.pulseCssDirtyRect(nativeBackView, cssX, cssY, cssW, cssH, mode) }
+        }
+
+        @JavascriptInterface
+        fun clearScribbleRawOverlay() {
+            runOnUiThread { onyxBridge?.clearAndResyncRawDrawing(nativeBackView) }
+        }
+
+        @JavascriptInterface
         fun configureScribble(
             enabled: Boolean,
             style: Int,
@@ -464,17 +496,19 @@ class MainActivity : TauriActivity() {
             excludeRectsJson: String,
         ): String {
             val bridge = onyxBridge ?: return "{}"
-            return callOnUiThread({ bridge.scribbleStatus() }) {
+            runOnUiThread {
                 bridge.configureScribble(nativeBackView, enabled, style, strokeWidth, limitRectJson, excludeRectsJson)
             }
+            return bridge.scribbleStatus()
         }
 
         @JavascriptInterface
         fun setScribbleModalSuspended(suspended: Boolean): String {
             val bridge = onyxBridge ?: return "{}"
-            return callOnUiThread({ bridge.scribbleStatus() }) {
+            runOnUiThread {
                 bridge.setScribbleModalSuspended(nativeBackView, suspended)
             }
+            return bridge.scribbleStatus()
         }
 
         @JavascriptInterface

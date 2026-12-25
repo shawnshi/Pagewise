@@ -542,6 +542,18 @@ export class TauriStorage implements LibraryStorage {
     return new Blob([bytes.buffer as ArrayBuffer])
   }
 
+  async getBookStreamUrl(id: string): Promise<string | undefined> {
+    const meta = await this.getBook(id)
+    if (!meta) return undefined
+    const { bookStreamLocalUrl, bookStreamSafUrl } = await import('./rangeFile')
+    if (meta.sourceRef) {
+      return bookStreamSafUrl(meta.sourceRef.folderId, meta.sourceRef.documentId)
+    }
+    // book_stream.rs restricts /local/ to app_data_dir; custom roots fall back to Blob read.
+    if (this.root) return undefined
+    return bookStreamLocalUrl(this.bookPath(id, meta.fileName))
+  }
+
   async getBookFileRef(id: string): Promise<LocalFileRef | undefined> {
     const meta = await this.getBook(id)
     if (!meta || meta.sourceRef) return undefined

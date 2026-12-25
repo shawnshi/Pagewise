@@ -163,7 +163,7 @@ internal class NativeStatsPanel(
         (retryButton.parent as? ViewGroup)?.removeView(retryButton)
         if (root.childCount == 0) root.addView(status)
         status.text = tr("正在读取已确认的阅读记录…", "Loading confirmed reading records…")
-        request("action.statisticsGet", payload(selected, dayBookOffset)) { result, error ->
+        request("library.statisticsSummary", payload(selected, dayBookOffset)) { result, error ->
             activity.runOnUiThread {
                 if (closed || token != epoch) return@runOnUiThread
                 if (error != null || result == null ||

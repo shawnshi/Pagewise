@@ -212,6 +212,6 @@ internal class NativeManagementDispatcher(
         private val MANUAL_FILES = setOf("README.md", "01-读书方法.md", "02-阅读模式.md", "03-声音.md", "04-使用说明.md", "05-伴读.md")
         private val SETTINGS_MUTATIONS =
             setOf("settingsPatch", "selectAiProvider", "settingsResetReader", "settingsCalibrationCommit", "settingsCalibrationClear")
-        private val LIBRARY_MUTATIONS = setOf("library.bookPatch", "library.bookRemove")
+        private val LIBRARY_MUTATIONS = setOf("library.bookPatch", "library.bookRemove", "library.bookHide")
     }
 }

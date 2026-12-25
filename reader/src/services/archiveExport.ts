@@ -14,24 +14,75 @@ import { toBase64Chunk } from './base64'
 
 export type ArchiveSaveResult = 'saved' | 'cancelled'
 
-const NATIVE_TEMP = /^cache\/export-[A-Za-z0-9-]{1,64}\.zip$/
+const NATIVE_TEMP = /^cache\/export-[A-Za-z0-9-]{1,64}\.(?:zip|md|bib|json|tsv|pdf)$/
 const CHUNK_BYTES = 2 * 1024 * 1024
 
-async function chooseArchiveTarget(fileName: string): Promise<string | null> {
+function fileExtensionOf(fileName: string): 'zip' | 'md' | 'bib' | 'json' | 'tsv' | 'pdf' {
+  const m = /\.([a-z0-9]+)$/i.exec(fileName.trim())
+  const ext = (m?.[1] ?? 'zip').toLowerCase()
+  if (ext === 'md' || ext === 'bib' || ext === 'json' || ext === 'tsv' || ext === 'pdf') return ext
+  return 'zip'
+}
+
+async function chooseExportTarget(fileName: string, ext: string): Promise<string | null> {
   const { save } = await import('@tauri-apps/plugin-dialog')
   try {
-    return await save({ defaultPath: fileName, filters: [{ name: 'ZIP', extensions: ['zip'] }] })
+    return await save({
+      defaultPath: fileName,
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+    })
   } catch (error) {
-    // 对话框取消在 Android 插件侧是 reject; 不应当成导出失败。
     if (/cancel/i.test(error instanceof Error ? error.message : String(error))) return null
     throw error
   }
 }
 
-function nativeTempPath(): string {
-  const relative = `cache/export-${crypto.randomUUID()}.zip`
+async function chooseArchiveTarget(fileName: string): Promise<string | null> {
+  return chooseExportTarget(fileName, 'zip')
+}
+
+function nativeTempPath(ext = 'zip'): string {
+  const relative = `cache/export-${crypto.randomUUID()}.${ext}`
   if (!NATIVE_TEMP.test(relative)) throw new Error('Invalid export path')
   return relative
+}
+
+/** D6: Export raw binary bytes (PDF / ZIP) via Android ExportPlugin (ACTION_CREATE_DOCUMENT) or browser download. */
+export async function exportBytesToDevice(
+  fileName: string,
+  bytes: Uint8Array,
+  mimeType = 'application/octet-stream',
+): Promise<ArchiveSaveResult> {
+  if (!isTauri()) {
+    downloadArchiveBlob(new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: mimeType }), fileName)
+    return 'saved'
+  }
+  const ext = fileExtensionOf(fileName)
+  const target = await chooseExportTarget(fileName, ext)
+  if (!target) return 'cancelled'
+  const { invoke } = await import('@tauri-apps/api/core')
+  const relative = nativeTempPath(ext)
+  await retryWhileBusy(() => invoke('begin_export', { path: relative }))
+  try {
+    for (let offset = 0; offset < bytes.byteLength; offset += CHUNK_BYTES) {
+      const slice = bytes.subarray(offset, Math.min(offset + CHUNK_BYTES, bytes.byteLength))
+      await retryWhileBusy(() => invoke('append_export', { path: relative, data: toBase64Chunk(slice) }))
+    }
+    await retryWhileBusy(() => invoke('write_export', { path: relative, uri: target }))
+  } finally {
+    await invoke('delete_export', { path: relative }).catch(() => { /* 原生也会清理过期文件 */ })
+  }
+  return 'saved'
+}
+
+/** D6: Export UTF-8 text documents (.md, .bib, .json, .tsv) via Android ExportPlugin or browser download. */
+export async function exportTextToDevice(
+  fileName: string,
+  content: string,
+  mimeType = 'text/plain;charset=utf-8',
+): Promise<ArchiveSaveResult> {
+  const bytes = new TextEncoder().encode(content)
+  return exportBytesToDevice(fileName, bytes, mimeType)
 }
 
 /** 浏览器分支: 直接下载已生成的 Blob。 */

@@ -20,7 +20,7 @@ export const NATIVE_SETTINGS_FIELDS: readonly NativeSettingField[] = Object.free
   field('readingMode.eink.gcIntervalPages', '全屏刷新间隔（页数）', 'Full-refresh interval (pages)', 'eink', 'number', { min: 0, max: 50, integer: true }),
   field('readingMode.eink.tapZoneLayout', '触控翻页分区', 'Tap-zone layout', 'eink', 'enum', { options: ['standard', 'left', 'right'] }),
   field('readingMode.eink.sleepCover', '休眠封面写入系统相册', 'Save sleep cover to Photos', 'eink', 'boolean'),
-  field('pdf.renderer', 'PDF 渲染器', 'PDF renderer', 'reading', 'enum', { options: ['mupdf', 'pdfium'] }),
+  field('pdf.renderer', 'PDF 渲染器', 'PDF renderer', 'reading', 'enum', { options: ['mupdf'] }),
   field('reader.fontSize', '字号', 'Font size', 'reading', 'number', { min: 8, max: 64, integer: true }),
   field('reader.lineHeight', '行高', 'Line height', 'reading', 'number', { min: 1, max: 3 }),
   field('reader.gap', '页边距', 'Page margin', 'reading', 'number', { min: 2, max: 20, integer: true }),

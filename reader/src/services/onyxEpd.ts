@@ -26,6 +26,8 @@ type EpdBridgeHost = {
     notifyEpdPageTurn?: () => string
     setEpdFastMode?: (enabled: boolean, scene: string, mode: string) => string
     repaintEpd?: (mode: string) => string
+    pulseEpdDirtyRect?: (cssX: number, cssY: number, cssW: number, cssH: number, mode: string) => void
+    clearScribbleRawOverlay?: () => void
     scheduleEpdFastExit?: (delayMs: number) => void
     scheduleEpdOverlayRepaint?: (mode: string, delayMs: number) => void
     getEpdStatus?: () => string
@@ -168,6 +170,34 @@ class OnyxEpdService {
       this.bridge(host)?.repaintEpd?.('a2')
     } catch {
       // Ignore bridge errors on press micro-feedback
+    }
+  }
+
+  /** Sub-25ms rect-scoped DU/A2 pulse for pressed controls (D3); falls back to full A2 pulse on older shells. */
+  pulsePressRect(el: Element | null | undefined, mode: 'du' | 'a2' = 'du', host?: EpdBridgeHost): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    if (now - this.lastPressPulseAt < 24) return
+    this.lastPressPulseAt = now
+    try {
+      const bridge = this.bridge(host)
+      if (el && typeof bridge?.pulseEpdDirtyRect === 'function') {
+        const rect = el.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) {
+          bridge.pulseEpdDirtyRect(rect.left, rect.top, rect.width, rect.height, mode)
+          return
+        }
+      }
+      bridge?.repaintEpd?.('a2')
+    } catch {
+      // Ignore bridge errors on dirty-rect micro-feedback
+    }
+  }
+
+  clearScribbleRawOverlay(host?: EpdBridgeHost): void {
+    try {
+      this.bridge(host)?.clearScribbleRawOverlay?.()
+    } catch {
+      // Ignore bridge errors on older shells
     }
   }
 

@@ -16,7 +16,6 @@
     "test:keyboard-shortcuts": "node --experimental-strip-types --test scripts/test-keyboard-shortcuts.mjs",
     "test:reading-log": "node --experimental-strip-types --test scripts/test-reading-log.mjs scripts/test-local-reading-identity.mjs",
     "test:stats-open": "node --experimental-strip-types --test scripts/test-stats-open.mjs",
-    "test:paper-context": "node --experimental-strip-types --test scripts/test-paper-translation-context.mjs",
     "preview": "vite preview --configLoader runner",
     "android": "tauri android",
     "android:init": "tauri android init",
@@ -54,7 +53,6 @@
     "test:feature-trim": "node --experimental-strip-types --test scripts/test-feature-formats.mjs scripts/test-lyric-removal.mjs scripts/test-android-native.mjs scripts/test-android-prepare-failure.mjs"
   },
   "dependencies": {
-    "@embedpdf/pdfium": "^2.14.4",
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-dialog": "^2.7.1",
     "@tauri-apps/plugin-fs": "^2.5.1",

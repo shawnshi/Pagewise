@@ -207,17 +207,20 @@ async function copyMatrixMarkdown() {
   }
 }
 
-function exportMatrixMarkdown() {
+async function exportMatrixMarkdown() {
   if (!matrixResult.value) return
   const md = buildCrossBookMatrixMarkdown(matrixResult.value)
-  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `跨书观点矩阵-${matrixResult.value.topic.slice(0, 24)}.md`
-  a.click()
-  URL.revokeObjectURL(url)
-  toast(t('readingManager.exportedSuccess'), 'success', 2000)
+  try {
+    const { exportTextToDevice } = await import('../services/archiveExport')
+    const status = await exportTextToDevice(
+      `跨书观点矩阵-${matrixResult.value.topic.slice(0, 24)}.md`,
+      md,
+      'text/markdown;charset=utf-8',
+    )
+    if (status === 'saved') toast(t('readingManager.exportedSuccess'), 'success', 2000)
+  } catch (err: any) {
+    toast(err?.message || t('bookMetadata.error'), 'error')
+  }
 }
 
 /** P2-B: 生成主题阅读路径 */

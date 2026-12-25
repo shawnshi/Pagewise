@@ -1502,6 +1502,37 @@ export class Paginator extends HTMLElement {
     #canGoToIndex(index) {
         return index >= 0 && index <= this.sections.length - 1
     }
+    #prefetchedNext = null
+    #prefetchedPrev = null
+    #prefetchTimer = null
+    #schedulePrefetchAdjacent() {
+        if (this.#mode === 'cont') return
+        if (this.#prefetchTimer) clearTimeout(this.#prefetchTimer)
+        const run = () => {
+            this.#prefetchTimer = null
+            const nextIdx = this.#adjacentIndex(1)
+            if (nextIdx != null && (!this.#prefetchedNext || this.#prefetchedNext.index !== nextIdx)) {
+                const sec = this.sections[nextIdx]
+                if (sec?.load) {
+                    const promise = Promise.resolve(sec.load()).catch(() => null)
+                    this.#prefetchedNext = { index: nextIdx, promise }
+                }
+            }
+            const prevIdx = this.#adjacentIndex(-1)
+            if (prevIdx != null && (!this.#prefetchedPrev || this.#prefetchedPrev.index !== prevIdx)) {
+                const sec = this.sections[prevIdx]
+                if (sec?.load) {
+                    const promise = Promise.resolve(sec.load()).catch(() => null)
+                    this.#prefetchedPrev = { index: prevIdx, promise }
+                }
+            }
+        }
+        if (typeof globalThis.requestIdleCallback === 'function') {
+            this.#prefetchTimer = setTimeout(() => globalThis.requestIdleCallback(run, { timeout: 300 }), 120)
+        } else {
+            this.#prefetchTimer = setTimeout(run, 120)
+        }
+    }
     async #goTo({ index, anchor, select, focus }) {
         if (index === this.#index) await this.#display({ index, anchor, select, focus })
         else {
@@ -1510,9 +1541,15 @@ export class Paginator extends HTMLElement {
                 this.sections[oldIndex]?.unload?.()
                 this.setStyles(this.#styles)
                 this.dispatchEvent(new CustomEvent('load', { detail }))
+                this.#schedulePrefetchAdjacent()
             }
-            await this.#display(Promise.resolve(this.sections[index].load())
-                .then(src => ({ index, src, anchor, onLoad, select, focus }))
+            const srcPromise = this.#prefetchedNext?.index === index
+                ? this.#prefetchedNext.promise
+                : this.#prefetchedPrev?.index === index
+                    ? this.#prefetchedPrev.promise
+                    : Promise.resolve(this.sections[index].load())
+            await this.#display(Promise.resolve(srcPromise)
+                .then(src => src ? ({ index, src, anchor, onLoad, select, focus }) : ({}))
                 .catch(e => {
                     console.warn(e)
                     console.warn(new Error(`Failed to load section ${index}`))

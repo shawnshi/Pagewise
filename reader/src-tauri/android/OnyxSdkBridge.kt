@@ -412,14 +412,101 @@ class OnyxSdkBridge(
         return ok
     }
 
+    private val updateModeA2: UpdateMode? by lazy {
+        runCatching { UpdateMode.valueOf("A2") }.getOrNull() ?: UpdateMode.ANIMATION_QUALITY
+    }
+    @Volatile private var lastEraseMoveAtMs: Long = 0L
+
     private fun resolveUpdateModeEnum(mode: OnyxWaveformMode): UpdateMode? =
         when (mode) {
             OnyxWaveformMode.REGAL -> if (regalSupported) UpdateMode.REGAL else UpdateMode.GU
             OnyxWaveformMode.GC -> UpdateMode.GC
             OnyxWaveformMode.GU -> UpdateMode.GU
             OnyxWaveformMode.DU -> UpdateMode.DU
-            OnyxWaveformMode.A2 -> UpdateMode.ANIMATION_QUALITY
+            OnyxWaveformMode.A2 -> updateModeA2
         }
+
+    fun pulseDirtyRect(
+        view: View?,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        modeWire: String? = "du",
+    ): Boolean {
+        val target = view ?: return false
+        if (right <= left || bottom <= top) return false
+        val mode = OnyxWaveformMode.fromWire(modeWire ?: "du")
+        val enumVal = resolveUpdateModeEnum(mode) ?: UpdateMode.DU
+        if (isBooxHardware()) {
+            val applied =
+                runCatching {
+                    val m =
+                        EpdController::class.java.getMethod(
+                            "invalidate",
+                            View::class.java,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                            UpdateMode::class.java,
+                        )
+                    m.invoke(null, target, left, top, right, bottom, enumVal)
+                    true
+                }.getOrDefault(false)
+            if (applied) {
+                lastEpdApplied = true
+                return true
+            }
+            val fallback =
+                runCatching {
+                    EpdController.invalidate(target, enumVal)
+                    true
+                }.getOrDefault(false)
+            lastEpdApplied = fallback
+            if (fallback) return true
+        }
+        target.postInvalidate(left, top, right, bottom)
+        return false
+    }
+
+    fun pulseCssDirtyRect(
+        webView: WebView?,
+        cssX: Float,
+        cssY: Float,
+        cssW: Float,
+        cssH: Float,
+        modeWire: String? = "du",
+    ): Boolean {
+        val wv = webView ?: return false
+        val density = wv.resources.displayMetrics.density.coerceAtLeast(1.0f)
+        val pad = (4f * density).toInt()
+        val l = ((cssX * density).toInt() - pad).coerceAtLeast(0)
+        val t = ((cssY * density).toInt() - pad).coerceAtLeast(0)
+        val r = (((cssX + cssW) * density).toInt() + pad).coerceAtMost(wv.width.coerceAtLeast(1))
+        val b = (((cssY + cssH) * density).toInt() + pad).coerceAtMost(wv.height.coerceAtLeast(1))
+        return pulseDirtyRect(wv, l, t, r, b, modeWire)
+    }
+
+    fun repaintSurfaceImmediate(
+        webView: WebView?,
+        modeWire: String? = "regal",
+    ) {
+        pendingOverlayRepaint?.let { epdHandler.removeCallbacks(it) }
+        pendingOverlayRepaint = null
+        if (!windowState.resumed) return
+        repaintScreen(webView, OnyxWaveformMode.fromWire(modeWire ?: "regal"))
+    }
+
+    fun clearAndResyncRawDrawing(webView: WebView?) {
+        val helper = touchHelperInstance ?: return
+        if (!isBooxHardware()) return
+        runCatching {
+            val clearMethod = helper.javaClass.methods.firstOrNull { it.name == "clear" && it.parameterCount == 0 }
+            clearMethod?.invoke(helper)
+        }
+        webView?.let { repaintScreen(it, OnyxWaveformMode.GU) }
+    }
 
     private fun buildEpdStatusJson(): String =
         JSONObject()
@@ -757,7 +844,13 @@ class OnyxSdkBridge(
             touchPoint: TouchPoint?,
         ) {}
 
-        override fun onRawErasingTouchPointMoveReceived(touchPoint: TouchPoint?) {}
+        override fun onRawErasingTouchPointMoveReceived(touchPoint: TouchPoint?) {
+            val pt = touchPoint ?: return
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - bridge.lastEraseMoveAtMs < 24L) return
+            bridge.lastEraseMoveAtMs = now
+            bridge.emitTouchPointListToWebView(webView, "erase-move", listOf(pt))
+        }
 
         override fun onRawErasingTouchPointListReceived(touchPointList: TouchPointList?) {
             val points = touchPointList?.getPoints() ?: return

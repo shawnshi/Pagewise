@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router'
-import { computed, onBeforeUnmount, onMounted, provide, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, watch } from 'vue'
 import ToastHost from './components/ToastHost.vue'
 import AppIcon from './components/AppIcon.vue'
+const KnowledgeOmnibox = defineAsyncComponent(() => import('./components/KnowledgeOmnibox.vue'))
 import { useSettings } from './stores/settings'
 import { useLibrary } from './stores/library'
 import { useAppearance } from './services/appearance'
@@ -190,6 +191,7 @@ function navLabel(item: { labelKey: string; fallback?: string }): string {
       </div>
     </nav>
     <ToastHost />
+    <KnowledgeOmnibox />
   </div>
 </template>
 

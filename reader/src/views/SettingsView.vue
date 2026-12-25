@@ -449,8 +449,7 @@ const APPEARANCE_OPTIONS = [
       <div class="row">
         <div class="row-text"><div class="row-title">{{ t('settings.pdfRenderer') }}</div><div class="row-desc">{{ t('settings.pdfRendererDesc') }}</div></div>
         <div class="segmented" role="group" :aria-label="t('settings.pdfRenderer')">
-          <button :aria-pressed="settings.pdf.renderer === 'mupdf'" :class="{ active: settings.pdf.renderer === 'mupdf' }" @click="settings.pdf.renderer = 'mupdf'">MuPDF</button>
-          <button :aria-pressed="settings.pdf.renderer === 'pdfium'" :class="{ active: settings.pdf.renderer === 'pdfium' }" @click="settings.pdf.renderer = 'pdfium'">PDFium</button>
+          <button :aria-pressed="true" class="active" disabled>MuPDF</button>
         </div>
       </div>
       <div class="row row-inline">

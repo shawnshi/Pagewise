@@ -445,9 +445,10 @@ export function usePagewiseCompanion(opts: UsePagewiseCompanionOptions) {
         await streamPagewiseCompanion({ mode: 'translate', lang: target, bookLang, book: { title: meta.title, author: meta.author }, text: `[1.1] ${sentence}` }, ch, raw => {
           if (!ownsCard() || raw.t !== 'tr') return
           if (!['1.1', '[1.1]'].includes(String(raw.s)) || text || typeof raw.text !== 'string' || !raw.text.trim()) throw new Error('Invalid translation reference or duplicate output')
-          agg.push(raw.text.trim())
+          // D6: One-shot completed `tr` strings bypass EinkStreamAggregator to avoid pointless batching delay.
+          if (ownsCard()) text = raw.text.trim()
         }, request.controller.signal)
-        agg.complete()
+        agg.abort()
       } catch (streamErr) {
         agg.abort()
         throw streamErr

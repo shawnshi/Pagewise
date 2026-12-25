@@ -36,12 +36,21 @@ export interface OnyxNormPoint {
   p: number
 }
 
+export interface OnyxStrokeAnchor {
+  cfi: string
+  relRect: { x: number; y: number; w: number; h: number }
+  mode: string
+  excerpt?: string
+}
+
 export interface OnyxInkStroke {
   id: string
   tool: Exclude<OnyxBrushTool, 'eraser'>
   width: number
   points: OnyxNormPoint[]
   createdAt: number
+  /** Optional EPUB reflow anchor (D3); omitted for fixed-layout PDF strokes. */
+  anchor?: OnyxStrokeAnchor
 }
 
 export interface OnyxCssRect {
@@ -52,7 +61,7 @@ export interface OnyxCssRect {
 }
 
 export interface OnyxNativeScribbleEvent {
-  kind: 'stroke' | 'erase'
+  kind: 'stroke' | 'erase' | 'erase-move'
   style?: number
   width?: number
   points: OnyxTouchPointCss[]

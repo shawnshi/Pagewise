@@ -120,7 +120,7 @@ async function withPdfReader(run, width = 992, language = 'zh') {
     localStorage.setItem('lightread-settings', JSON.stringify({
       version: 14,
       language: lang,
-      pdf: { mode: 'paged', spreadMode: 'single', renderer: 'pdfium' },
+      pdf: { mode: 'paged', spreadMode: 'single', renderer: 'mupdf' },
     }))
   }, language)
 

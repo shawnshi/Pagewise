@@ -5,7 +5,7 @@ import AppIcon from '../components/AppIcon.vue'
 import PdfReadingAssistant from '../components/PdfReadingAssistant.vue'
 import { buildPdfAssistantMessages, PDF_AI_CONTEXT_LIMIT } from '../services/pdfReadingAssistant'
 import { TTS_RATE_MAX, TTS_RATE_MIN, TTS_RATE_STOPS, rateText } from '../services/ttsRate'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import BookEndRecommendationsDialog from '../components/BookEndRecommendationsDialog.vue'
 import { createReaderEndRecommendationGate, isPdfDocumentEnd } from '../services/readerEndRecommendations'
@@ -20,15 +20,17 @@ import {
 import { aiConfigured, chatStream, explainPrompt } from '../services/ai'
 import { renderAiMarkdown } from '../services/aiMarkdown'
 import {
-  PdfiumDoc,
   hitBoundary,
   rangeRects,
   rangeText,
   wordRange,
   textRuns,
+  type PdmLink,
+  type PdmOutline,
   type TextModel,
-} from '../services/pdfium'
+} from '../services/pdfGeometry'
 import { PdfRasterClient } from '../services/pdfRasterClient'
+import { RangeBackedFile, probeBookStreamSize } from '../storage/rangeFile'
 import { PdfByteLru, PDF_BITMAP_BYTES } from '../services/pdfResources'
 import { pdfRenderTarget } from '../services/pdfRenderBudget'
 import { importFile } from '../services/importer'
@@ -57,9 +59,21 @@ import {
 import { systemTts, isNativeSystemTts, systemVoiceHintKey, systemTtsErrorKey } from '../services/systemTts'
 import { NativeSpeechSession, speechSourceVersion, type NativeSpeechSnapshot, type NativeSpeechFeed } from '../services/nativeSpeechSession'
 import { EDGE_VOICES, edgeAvailable, playAudio } from '../services/edgeTts'
-import { KOKORO_VOICES, DEFAULT_KOKORO_SID, kokoroVoiceLabel } from '../services/kokoroVoices'
+import type { KokoroVoice } from '../services/kokoroVoices'
 import { localPack, localTtsSynthesize, refreshLocalPack, localTtsAvailable } from '../services/localTts'
-import LocalTtsPack from '../components/LocalTtsPack.vue'
+const LocalTtsPack = defineAsyncComponent(() => import('../components/LocalTtsPack.vue'))
+const KOKORO_VOICES = ref<readonly KokoroVoice[]>([])
+const DEFAULT_KOKORO_SID = ref(0)
+let kokoroLabelFn: ((v: KokoroVoice, lang: 'zh' | 'en') => string) | null = null
+const kokoroVoiceLabel = (v: KokoroVoice, lang: 'zh' | 'en') => kokoroLabelFn ? kokoroLabelFn(v, lang) : v.name
+async function ensureKokoroCatalog() {
+  if (kokoroLabelFn || !localTtsAvailable()) return
+  const mod = await import('../services/kokoroVoices')
+  KOKORO_VOICES.value = mod.KOKORO_VOICES
+  DEFAULT_KOKORO_SID.value = mod.DEFAULT_KOKORO_SID
+  kokoroLabelFn = mod.kokoroVoiceLabel
+}
+watch(() => settings.ttsEngine, engine => { if (engine === 'local') void ensureKokoroCatalog() }, { immediate: true })
 import {
   dispatchPdfReaderShortcut,
   getPdfShortcutHelpRows,
@@ -117,9 +131,56 @@ const pdfEndGate = createReaderEndRecommendationGate(bookId)
 let pdfEndManualInput = false
 let pdfEndInputSize = ''
 
-/** PDFium 交互引擎：几何选择、链接、目录、文本与段落提取。 */
-let pdm: PdfiumDoc | null = null
-/** Raster WASM and pixel upload are worker-owned; geometry remains synchronous and byte-bounded. */
+/** Route P1: Single-engine MuPDF Worker owns decoding, raster, text geometry, links, outline, search & export. */
+let pdfDocOpen = false
+let pdfMetaInfo: Record<string, string> = {}
+const pageTextCache = new Map<number, TextModel>()
+const pageTextInflight = new Map<number, Promise<TextModel | null>>()
+const MAX_TEXT_CACHE_PAGES = 16
+
+function cachedPageText(page: number): TextModel | null {
+  const hit = pageTextCache.get(page)
+  if (hit) {
+    pageTextCache.delete(page)
+    pageTextCache.set(page, hit)
+  }
+  return hit ?? null
+}
+
+function modelToPlainText(model: TextModel): string {
+  let out = ''
+  for (let i = 0; i < model.count; i++) {
+    const cp = model.codes[i]
+    out += cp === 10 || cp === 13 ? ' ' : String.fromCodePoint(cp)
+  }
+  return out.replace(/\s+/g, ' ').trim()
+}
+
+function ensurePageTextModel(page: number): Promise<TextModel | null> {
+  if (!rasterClient || !pdfDocOpen || page < 1 || page > pageCount.value) return Promise.resolve(null)
+  const cached = cachedPageText(page)
+  if (cached) return Promise.resolve(cached)
+  const existing = pageTextInflight.get(page)
+  if (existing) return existing
+  const promise = rasterClient.getTextModel(page - 1, rasterRevision, 1)
+    .then(model => {
+      if (!readerAlive || !pdfDocOpen) return null
+      pageTextCache.set(page, model)
+      while (pageTextCache.size > MAX_TEXT_CACHE_PAGES) {
+        const oldest = pageTextCache.keys().next().value
+        if (oldest !== undefined) pageTextCache.delete(oldest)
+      }
+      return model
+    })
+    .catch(() => null)
+    .finally(() => {
+      pageTextInflight.delete(page)
+    })
+  pageTextInflight.set(page, promise)
+  return promise
+}
+
+/** Raster WASM and pixel upload are worker-owned; geometry is cached in a bounded LRU. */
 let rasterClient: PdfRasterClient | null = null
 let rasterRevision = 0
 let rasterViewKey = ''
@@ -521,7 +582,7 @@ async function renderBitmapCanvas(pageNum: number, scale: number, priority = 0):
 }
 
 async function renderScrollPage(num: number, priority = 0) {
-  if (!pdm || num < 1 || num > pageCount.value || rendering.has(num)) return
+  if (!pdfDocOpen || num < 1 || num > pageCount.value || rendering.has(num)) return
   const holder = holderOf(num)
   if (!holder) return
   const scale = curScale.value
@@ -532,14 +593,15 @@ async function renderScrollPage(num: number, priority = 0) {
   try {
     const canvas = await renderBitmapCanvas(num, scale, priority)
     // 卸载、缩放或页组重建后, 旧 holder 已不在文档里: 丢弃结果而不是画进游离节点。
-    if (!readerAlive || !pdm || revision !== rasterRevision || scale !== curScale.value || holderOf(num) !== holder || !holder.isConnected) return
+    if (!readerAlive || !pdfDocOpen || revision !== rasterRevision || scale !== curScale.value || holderOf(num) !== holder || !holder.isConnected) return
     holder.querySelector('.p-canvas')?.replaceChildren(canvas)
     renderedScale.set(num, renderKey)
     if (!mountedPages.has(num)) {
       mountedPages.add(num)
       syncMountedPageSet()
     }
-    renderPdmLinks(holder, num)
+    void renderPdmLinks(holder, num)
+    void ensurePageTextModel(num)
   } finally {
     rendering.delete(num)
     if (!bookPaged.value) considerPdfEndOffer()
@@ -548,7 +610,7 @@ async function renderScrollPage(num: number, priority = 0) {
 }
 
 async function renderPaged() {
-  if (!pdm || !pagedBox.value || !bookPaged.value) return
+  if (!pdfDocOpen || !pagedBox.value || !bookPaged.value) return
   const pages = pagedPages.value
   const epoch = pagedGotoEpoch
   // WebKit 的 8px 滚动条会在适宽/适高切换后改变另一轴的 client 尺寸。
@@ -623,7 +685,7 @@ async function pagedGoto(page: number) {
   }
   const targetScale = pagedScale(pages)
   const readyCanvases = new Map<number, { renderKey: string; canvas: HTMLCanvasElement }>()
-  if (pdm && targetScale > 0) {
+  if (pdfDocOpen && targetScale > 0) {
     await Promise.all(pages.map(async p => {
       const canvas = await renderBitmapCanvas(p, targetScale, 0).catch(err => {
         reportRasterError(err)
@@ -730,16 +792,21 @@ async function setPagedFit(fit: 'fitH' | 'fitW') {
 }
 
 // 渲染器链接缓存 (换书/卸载清空)
-const pageLinksCache = new Map<number, ReturnType<PdfiumDoc['links']>>()
-/** PDFium 链接层: 内链跳转 + 外链系统浏览器 */
-function renderPdmLinks(holder: HTMLElement, num: number) {
+const pageLinksCache = new Map<number, PdmLink[]>()
+/** MuPDF Worker 链接层: 内链跳转 + 外链系统浏览器 */
+async function renderPdmLinks(holder: HTMLElement, num: number) {
   const host = holder.querySelector<HTMLElement>('.p-links')
-  if (!host || !pdm) return
+  if (!host || !pdfDocOpen || !rasterClient) return
   host.replaceChildren()
   const display = displaySizeOf(num)
   let links = pageLinksCache.get(num)
   if (!links) {
-    links = pdm.links(num - 1)
+    try {
+      links = await rasterClient.getLinks(num - 1, rasterRevision, 1)
+    } catch {
+      return
+    }
+    if (!readerAlive || !holder.isConnected) return
     pageLinksCache.set(num, links)
   }
   for (const ln of links) {
@@ -1079,7 +1146,7 @@ const propertyRows = computed(() => {
   const first = dimensionsOf(1)
   const mmW = first.w / 72 * 25.4
   const mmH = first.h / 72 * 25.4
-  const value = (tag: string) => pdm?.meta(tag) || ''
+  const value = (tag: string) => pdfMetaInfo[tag] || ''
   return [
     { label: t('reader.fileName'), value: meta.value?.fileName || t('reader.unknown') },
     { label: t('reader.fileSize'), value: formatBytes(sourcePdfBlob?.size ?? 0) },
@@ -1099,9 +1166,9 @@ const propertyRows = computed(() => {
 
 async function printDocument() {
   moreMenu.value = false
-  if (!sourcePdfBlob) return
   try {
-    await printPdf(sourcePdfBlob)
+    const blob = sourcePdfBlob ?? await (await getStorage()).getBookFile(bookId)
+    await printPdf(blob)
     toast(t('reader.printOpened'), 'success')
   } catch {
     toast(t('reader.printFailed'), 'error')
@@ -1110,9 +1177,9 @@ async function printDocument() {
 
 async function saveDocumentAs() {
   moreMenu.value = false
-  if (!sourcePdfBlob) return
   try {
-    const saved = await savePdfAs(sourcePdfBlob, meta.value?.fileName || meta.value?.title || 'document.pdf')
+    const blob = sourcePdfBlob ?? await (await getStorage()).getBookFile(bookId)
+    const saved = await savePdfAs(blob, meta.value?.fileName || meta.value?.title || 'document.pdf')
     if (saved) toast(t('reader.savedAs'), 'success')
   } catch (error: any) {
     toast(t('reader.saveFailed', { msg: error?.message ?? error }), 'error', 5000)
@@ -1142,11 +1209,13 @@ async function onPdfOpenPicked(event: Event) {
   const collectionRoute = backTarget
   const collectionFullPath = router.resolve(collectionRoute).fullPath
   try {
-    let probe: PdfiumDoc | null = null
+    const { initMupdf } = await import('../services/mupdf')
+    const mupdf = await initMupdf()
+    const probe = mupdf.Document.openDocument(await file.arrayBuffer(), 'application/pdf')
     try {
-      probe = await PdfiumDoc.open(await file.arrayBuffer())
+      if (probe.countPages() <= 0) throw new Error(t('reader.cantOpenPdf'))
     } finally {
-      probe?.close()
+      probe.destroy()
     }
     if (!isCurrentReaderRequest(initiatingRoute)) return
 
@@ -1652,13 +1721,13 @@ async function drainThumbnailQueue() {
   if (thumbnailWorkerActive) return
   thumbnailWorkerActive = true
   try {
-    while (thumbnailQueue.length && pdm) {
+    while (thumbnailQueue.length && pdfDocOpen) {
       const pageNum = thumbnailQueue.shift()!
       thumbnailQueued.delete(pageNum)
       if (thumbnailRendered.has(pageNum)) continue
       // 每页之间让出一帧，快速滚动缩略图时不会阻塞正文与工具栏交互。
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-      if (!thumbnailOpen.value || !pdm) continue
+      if (!thumbnailOpen.value || !pdfDocOpen) continue
       const holder = thumbnailHolderOf(pageNum)
       const slot = holder?.querySelector<HTMLElement>('.thumbnail-canvas')
       if (!holder || !slot) continue
@@ -1688,7 +1757,7 @@ async function drainThumbnailQueue() {
 
 function queueThumbnail(pageNum: number, priority = false) {
   if (
-    !pdm
+    !pdfDocOpen
     || pageNum < 1
     || pageNum > pageCount.value
     || thumbnailRendered.has(pageNum)
@@ -1752,16 +1821,18 @@ watch(tocOpen, open => {
 })
 
 /** href 格式: "页码|页内纵向偏移(pt, 左上原点)" */
-function buildOutline() {
-  if (!pdm) return
-  const map = (nodes: import('../services/pdfium').PdmOutline[]): TocItem[] =>
+async function buildOutline() {
+  if (!pdfDocOpen || !rasterClient) return
+  const map = (nodes: PdmOutline[]): TocItem[] =>
     nodes.map(n => ({
       label: n.title,
       href: n.page != null ? `${n.page + 1}|${n.y != null ? n.y.toFixed(1) : ''}` : undefined,
       subitems: n.children.length ? map(n.children) : null,
     }))
   try {
-    tocItems.value = map(pdm.outline())
+    const outline = await rasterClient.getOutline()
+    if (!readerAlive || !pdfDocOpen) return
+    tocItems.value = map(outline)
   } catch (e) {
     console.warn('outline failed:', e)
   }
@@ -1961,49 +2032,6 @@ function querySearchUnits(value: string): string[] {
   return units
 }
 
-function modelSearchUnits(model: { count: number; codes: Uint32Array }) {
-  const units: string[] = []
-  const indexes: number[] = []
-  for (let i = 0; i < model.count; i++) {
-    const code = model.codes[i]
-    if (!code || code === 13) continue
-    appendSearchUnits(units, indexes, String.fromCodePoint(code), i)
-  }
-  return { units, indexes }
-}
-
-function pageSearchHits(page: number, needle: string[]): PdfSearchHit[] {
-  if (!pdm || !needle.length) return []
-  const codes = pdm.pageCodes(page - 1)
-  const model = { codes, count: codes.length }
-  const { units, indexes } = modelSearchUnits(model)
-  const hits: PdfSearchHit[] = []
-  // PERF-REVIEW-002: oversized geometry may be rejected by the shared LRU.
-  let geometry: TextModel | undefined
-  const lastStart = units.length - needle.length
-  for (let start = 0; start <= lastStart; start++) {
-    let matched = true
-    for (let j = 0; j < needle.length; j++) {
-      if (units[start + j] !== needle[j]) {
-        matched = false
-        break
-      }
-    }
-    if (!matched) continue
-    const a = indexes[start]
-    const b = indexes[start + needle.length - 1] + 1
-    if (pdfSearchWholeWord.value) {
-      const before = a > 0 ? String.fromCodePoint(model.codes[a - 1] ?? 0) : ''
-      const after = b < model.count ? String.fromCodePoint(model.codes[b] ?? 0) : ''
-      if (isSearchWordChar(before) || isSearchWordChar(after)) continue
-    }
-    const rects = rangeRects(geometry ??= pdm.text(page - 1), a, b)
-    if (rects.length) hits.push({ page, a, b, rects })
-    start += Math.max(0, needle.length - 1)
-  }
-  return hits
-}
-
 function isSearchWordChar(value: string) {
   return value ? /[\p{L}\p{N}_]/u.test(value) : false
 }
@@ -2064,29 +2092,33 @@ async function runPdfSearch() {
   pdfSearchActive.value = -1
   pdfSearchProgress.value = 0
   pdfSearchDoneQuery.value = ''
-  if (!pdm || !needle.length) {
+  if (!pdfDocOpen || !rasterClient || !needle.length) {
     pdfSearchRunning.value = false
     return
   }
 
   pdfSearchRunning.value = true
-  const hits: PdfSearchHit[] = []
-  let yieldedAt = performance.now()
   try {
-    for (let page = 1; page <= pageCount.value && hits.length < PDF_SEARCH_LIMIT; page++) {
-      if (session !== pdfSearchSession) return
-      try {
-        const remaining = PDF_SEARCH_LIMIT - hits.length
-        hits.push(...pageSearchHits(page, needle).slice(0, remaining))
-      } catch (e) {
-        console.warn(`PDF search skipped page ${page}`, e)
-      }
-      pdfSearchProgress.value = page / Math.max(1, pageCount.value)
-      if (performance.now() - yieldedAt >= 8) {
-        await new Promise<void>(resolve => setTimeout(resolve, 0))
-        yieldedAt = performance.now()
-      }
-    }
+    const rawHits = await rasterClient.search(query, PDF_SEARCH_LIMIT)
+    if (session !== pdfSearchSession) return
+    const hits: PdfSearchHit[] = rawHits
+      .filter(h => h.rects.length > 0)
+      .filter(h => {
+        if (!pdfSearchWholeWord.value && !pdfSearchMatchCase.value) return true
+        if (pdfSearchMatchCase.value && !h.match.includes(query)) return false
+        if (pdfSearchWholeWord.value) {
+          const ex = h.excerpt ?? ''
+          const pos = ex.indexOf(h.match)
+          if (pos >= 0) {
+            const before = pos > 0 ? ex[pos - 1]! : ''
+            const after = pos + h.match.length < ex.length ? ex[pos + h.match.length]! : ''
+            if (isSearchWordChar(before) || isSearchWordChar(after)) return false
+          }
+        }
+        return true
+      })
+      .map(h => ({ page: h.page, a: h.start, b: h.end, rects: h.rects }))
+    pdfSearchProgress.value = 1
     if (session !== pdfSearchSession) return
     pdfSearchResults.value = hits
     pdfSearchDoneQuery.value = query
@@ -2197,9 +2229,11 @@ let touchGesture: {
 } | null = null
 
 const liveRects = computed(() => {
-  if (!liveSel.value || !pdm) return null
+  if (!liveSel.value || !pdfDocOpen) return null
   const { page, a, b } = liveSel.value
-  return { page, rects: rangeRects(pdm.text(page - 1), a, b) }
+  const model = cachedPageText(page)
+  if (!model) return null
+  return { page, rects: rangeRects(model, a, b) }
 })
 watch(selection, v => {
   if (!v) liveSel.value = null
@@ -2208,7 +2242,8 @@ watch(selection, v => {
 /** 视口坐标 → 某页边界索引; clampToPage 时拖出页面按页首/页尾处理 */
 function boundaryAt(page: number, clientX: number, clientY: number, clampToPage = false): number {
   const holder = holderOf(page)
-  if (!holder || !pdm) return -1
+  const model = cachedPageText(page)
+  if (!holder || !pdfDocOpen || !model) return -1
   const hb = holder.getBoundingClientRect()
   const dims = dimensionsOf(page)
   const display = displaySizeOf(page)
@@ -2216,7 +2251,6 @@ function boundaryAt(page: number, clientX: number, clientY: number, clampToPage 
   const sy = hb.height > 0 && dims.h > 0 ? hb.height / dims.h : display.sy
   const x = (clientX - hb.left) / sx
   const y = (clientY - hb.top) / sy
-  const model = pdm.text(page - 1)
   if (clampToPage) {
     if (y < 0) return 0
     const dims = dimensionsOf(page)
@@ -2247,7 +2281,7 @@ function onTouchSelMove(e: PointerEvent) {
 
 function onScrollerPointerDown(e: PointerEvent) {
   clearTouchSelPending()
-  if (!pdm) return
+  if (!pdfDocOpen) return
   if (e.pointerType !== 'touch') {
     if (scribbleEnabled.value) return
   }
@@ -2274,6 +2308,10 @@ function onScrollerPointerDown(e: PointerEvent) {
   selection.value = null
   if (!holder) return
   const page = Number(holder.dataset.page)
+  if (!cachedPageText(page)) {
+    void ensurePageTextModel(page)
+    return
+  }
   const b = boundaryAt(page, e.clientX, e.clientY)
   if (b < 0) return
   if (e.pointerType === 'touch') {
@@ -2284,9 +2322,9 @@ function onScrollerPointerDown(e: PointerEvent) {
     touchSelTimer = setTimeout(() => {
       const pending = touchSelPending
       clearTouchSelPending()
-      if (!pending || !pdm || scribbleEnabled.value) return
+      if (!pending || !pdfDocOpen || scribbleEnabled.value) return
       dragSel = { page: pending.page, anchor: pending.anchor, moved: true }
-      const maxCount = pdm.text(pending.page - 1).count
+      const maxCount = cachedPageText(pending.page)?.count ?? 0
       if (maxCount > 0) {
         const a = Math.min(pending.anchor, Math.max(0, maxCount - 1))
         liveSel.value = { page: pending.page, a, b: Math.min(a + 1, maxCount) }
@@ -2479,7 +2517,7 @@ function onPdfTouchEnd(e: TouchEvent) {
 }
 
 function onDragMove(e: PointerEvent) {
-  if (!pdm || !dragSel) return
+  if (!pdfDocOpen || !dragSel) return
   const cur = boundaryAt(dragSel.page, e.clientX, e.clientY, true)
   if (cur < 0) return
   dragSel.moved = true
@@ -2490,7 +2528,7 @@ function onDragMove(e: PointerEvent) {
 
 function onDragUp() {
   window.removeEventListener('pointermove', onDragMove)
-  if (!pdm || !dragSel) return
+  if (!pdfDocOpen || !dragSel) return
   const drag = dragSel
   dragSel = null
   const sel = liveSel.value
@@ -2504,8 +2542,8 @@ function onDragUp() {
 
 /** 选区落定 → 复用既有划词工具条流程 (高亮/想法/复制/翻译) */
 function finishPdmSelection(page: number, a: number, b: number) {
-  if (!pdm) return
-  const model = pdm.text(page - 1)
+  const model = cachedPageText(page)
+  if (!pdfDocOpen || !model) return
   const rects = rangeRects(model, a, b)
   const text = rangeText(model, a, b).replace(/\s+/g, ' ').trim()
   if (!rects.length || !text) {
@@ -2531,13 +2569,18 @@ function finishPdmSelection(page: number, a: number, b: number) {
 }
 
 function onScrollerDblClick(e: MouseEvent) {
-  if (!pdm || scribbleEnabled.value) return
+  if (!pdfDocOpen || scribbleEnabled.value) return
   const holder = (e.target as HTMLElement).closest?.('.p-holder') as HTMLElement | null
   if (!holder) return
   const page = Number(holder.dataset.page)
+  const model = cachedPageText(page)
+  if (!model) {
+    void ensurePageTextModel(page)
+    return
+  }
   const b = boundaryAt(page, e.clientX, e.clientY)
   if (b < 0) return
-  const wr = wordRange(pdm.text(page - 1), b)
+  const wr = wordRange(model, b)
   if (wr) finishPdmSelection(page, wr[0], wr[1])
 }
 
@@ -2970,7 +3013,8 @@ async function ensureParas(page: number): Promise<PaperParagraph[]> {
   const cached = paragraphCache.get(page)
   if (cached) return cached
   const dims = dimensionsOf(page)
-  const items = pdm ? textRuns(pdm.text(page - 1), dims.h) : []
+  const model = await ensurePageTextModel(page)
+  const items = model ? textRuns(model, dims.h) : []
   let paras = extractParagraphsFromItems(items, dims.w)
   if (!paras.length) paras = extractParagraphsLooseFromItems(items)
   paragraphCache.set(page, paras)
@@ -3169,7 +3213,8 @@ async function openOriginalPage(page: number) {
 
 /** 页文本 (听书 / AI 上下文) */
 async function pageTextFor(n: number): Promise<string> {
-  return pdm ? pdm.pageText(n - 1).replace(/\s+/g, ' ').trim() : ''
+  const model = await ensurePageTextModel(n)
+  return model ? modelToPlainText(model) : ''
 }
 
 /* ---- 自动阅读：翻页模式按页前进，滚动模式连续下移 ---- */
@@ -3340,7 +3385,7 @@ let nativeSpeechVersion: Promise<string> | null = null
 const nativeListening = ref<NativeSpeechSnapshot | null>(null)
 const nativeSpeech = new NativeSpeechSession(async () => {
   if (!nativeSpeechBlob) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' })
-  nativeSpeechVersion ??= speechSourceVersion(nativeSpeechBlob, 'pdfium-text-v1')
+  nativeSpeechVersion ??= speechSourceVersion(nativeSpeechBlob, 'mupdf-text-v1')
   return { owner: bookId, sourceVersion: await nativeSpeechVersion }
 }, snapshot => {
   nativeListening.value = snapshot
@@ -3352,7 +3397,7 @@ const nativeSpeech = new NativeSpeechSession(async () => {
 })
 
 function nativePdfFeed(startPage: number): NativeSpeechFeed {
-  if (!pdm) throw Object.assign(new Error('extraction_failed'), { code: 'extraction_failed' })
+  if (!pdfDocOpen) throw Object.assign(new Error('extraction_failed'), { code: 'extraction_failed' })
   const total = pageCount.value
   let page = 1, chunk = 0
   let chunks: string[] = []
@@ -3364,11 +3409,14 @@ function nativePdfFeed(startPage: number): NativeSpeechFeed {
     startKey() { if (!startKey) throw Object.assign(new Error('tts_empty'), { code: 'tts_empty' }); return startKey },
     async next() {
       while (page <= total) {
-        if (!readerAlive || !pdm) throw Object.assign(new Error('extraction_failed'), { code: 'extraction_failed' })
+        if (!readerAlive || !pdfDocOpen) throw Object.assign(new Error('extraction_failed'), { code: 'extraction_failed' })
         if (!chunks.length) {
           if (page % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0))
-          if (!readerAlive || !pdm) throw Object.assign(new Error('extraction_failed'), { code: 'extraction_failed' })
-          try { chunks = splitChunks(pdm.pagePlainText(page - 1).replace(/\s+/g, ' ').trim()) }
+          if (!readerAlive || !pdfDocOpen) throw Object.assign(new Error('extraction_failed'), { code: 'extraction_failed' })
+          try {
+            const text = await pageTextFor(page)
+            chunks = splitChunks(text)
+          }
           catch (cause) { throw Object.assign(new Error('extraction_failed'), { code: 'extraction_failed', cause }) }
           covered.push(page - 1)
           chunk = 0
@@ -3898,10 +3946,13 @@ onMounted(async () => {
   try {
     const storage = await getStorage()
     if (!readerAlive) return
-    const [book, storedAnnotations, fileResult] = await Promise.all([
+    const streamUrlPromise = storage.getBookStreamUrl
+      ? storage.getBookStreamUrl(bookId).catch(() => undefined)
+      : Promise.resolve(undefined)
+    const [book, storedAnnotations, streamUrl] = await Promise.all([
       storage.getBook(bookId),
       storage.listAnnotations(bookId).catch(() => [] as AnnotationRec[]),
-      storage.getBookFile(bookId).catch(err => ({ __err: err })),
+      streamUrlPromise,
     ])
     if (!readerAlive) return
     meta.value = book
@@ -3918,28 +3969,38 @@ onMounted(async () => {
       return
     }
     annotations.value = storedAnnotations.filter(a => decodeLoc(a.cfi))
-    if (fileResult && typeof fileResult === 'object' && '__err' in fileResult) {
-      throw fileResult.__err
+    const probedSize = streamUrl ? await probeBookStreamSize(streamUrl) : null
+    if (!readerAlive) return
+    if (streamUrl && probedSize && probedSize > 0) {
+      nativeSpeechBlob = new RangeBackedFile(streamUrl, probedSize, meta.value.fileName, 'application/pdf') as unknown as Blob
+      sourcePdfBlob = null
+      rasterClient = new PdfRasterClient(new Blob(), undefined, 20_000, streamUrl)
+    } else {
+      const blob = await storage.getBookFile(bookId)
+      if (!readerAlive) return
+      nativeSpeechBlob = blob
+      sourcePdfBlob = blob.slice(0, blob.size, 'application/pdf')
+      rasterClient = new PdfRasterClient(sourcePdfBlob)
+      const headBytes = await blob.slice(0, 16).arrayBuffer()
+      if (!readerAlive) return
+      sourcePdfVersion.value = new TextDecoder('latin1')
+        .decode(headBytes)
+        .match(/%PDF-(\d\.\d)/)?.[1] ?? ''
     }
-    const blob = fileResult as Blob
-    nativeSpeechBlob = blob
-    if (!readerAlive) return
-    sourcePdfBlob = blob.slice(0, blob.size, 'application/pdf')
-    rasterClient = new PdfRasterClient(sourcePdfBlob)
-    rasterClient.warm()
-    const fileData = await blob.arrayBuffer()
-    if (!readerAlive) return
-    sourcePdfVersion.value = new TextDecoder('latin1')
-      .decode(fileData.slice(0, 16))
-      .match(/%PDF-(\d\.\d)/)?.[1] ?? ''
     // 流式阅读已下线；读取旧设置时也必须回到原版 PDF。
     settings.pdf.layout = 'original'
-    const opened = await PdfiumDoc.open(fileData)
-    if (!readerAlive) { opened.close(); rasterClient?.close(); rasterClient = null; return }
-    if (!opened.pages.length) { opened.close(); rasterClient?.close(); rasterClient = null; throw new Error(t('reader.cantOpenPdf')) }
-    pdm = opened
-    pageCount.value = pdm.pages.length
-    pageDims.value = pdm.pages.map(page => ({ w: page.w, h: page.h }))
+    settings.pdf.renderer = 'mupdf'
+    const opened = await rasterClient.getMeta()
+    if (!readerAlive) { rasterClient?.close(); rasterClient = null; return }
+    if (!opened.pageCount || !opened.pageDims.length) {
+      rasterClient?.close(); rasterClient = null
+      throw new Error(t('reader.cantOpenPdf'))
+    }
+    pdfDocOpen = true
+    pdfMetaInfo = opened.info ?? {}
+    if (opened.pdfVersion) sourcePdfVersion.value = opened.pdfVersion
+    pageCount.value = opened.pageCount
+    pageDims.value = opened.pageDims.map(page => ({ w: page.w, h: page.h }))
     baseDims.value = pageDims.value[0] ?? { w: 612, h: 792 }
     const requestedPage = resolvePdfRouteTargetPage(route.query.loc)
     const recoveredCheckpoint = onyxNativeAccelerator.consumeReadingCheckpoint()
@@ -4116,8 +4177,10 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', onPanUp)
   panDrag?.viewport.classList.remove('is-panning')
   panDrag = null
-  pdm?.close()
-  pdm = null
+  pdfDocOpen = false
+  pdfMetaInfo = {}
+  pageTextCache.clear()
+  pageTextInflight.clear()
   rasterClient?.close()
   rasterClient = null
   bitmapCache.clear()

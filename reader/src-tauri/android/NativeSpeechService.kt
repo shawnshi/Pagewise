@@ -673,6 +673,26 @@ class SystemTtsService :
                     scheduleStageTimeout()
                 }
 
+                "appendStream" -> {
+                    checkId(args.getString("id"))
+                    val queue = active ?: throw SpeechFailure("not_active")
+                    val offset = args.optInt("offset", queue.offsets.size)
+                    // Idempotent offset reconciliation: accept duplicate already-committed offset silently.
+                    if (offset < queue.offsets.size) {
+                        sequence++
+                    } else if (offset == queue.offsets.size) {
+                        val coverage = args.optJSONArray("coverage") ?: org.json.JSONArray()
+                        val units = (0 until coverage.length()).map { coverage.getInt(it) }
+                        val items = args.getJSONArray("items")
+                        if (items.length() > 0) queue.append(items)
+                        queue.covered.addAll(units.filter { it in 0 until queue.expectedUnits })
+                        queue.sync()
+                        sequence++
+                    } else {
+                        throw SpeechFailure("append_conflict")
+                    }
+                }
+
                 "commit" -> {
                     checkId(args.getString("id"))
                     val next = staging ?: throw SpeechFailure("not_preparing")

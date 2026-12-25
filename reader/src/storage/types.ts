@@ -207,6 +207,8 @@ export interface LibraryStorage {
   updateBookClassifications(updates: readonly BookClassificationUpdate[], legacyUpdates?: readonly LegacyBookTagsUpdate[]): Promise<void>
   deleteBook(id: string): Promise<void>
   getBookFile(id: string): Promise<Blob>
+  /** 零拷贝字节范围流 URL (`pagewise-book://`); 仅原生默认目录与 SAF 引用书籍支持 */
+  getBookStreamUrl?(id: string): Promise<string | undefined>
   /** 书籍文件的本地路径引用 (仅文件系统后端); 不支持时为 undefined */
   getBookFileRef?(id: string): Promise<LocalFileRef | undefined>
   /** 返回可直接用于 <img src> 的 URL (Object URL), 由调用方缓存, 无封面返回 undefined */

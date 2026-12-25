@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -12,16 +13,15 @@ import androidx.recyclerview.widget.RecyclerView
 import kotlin.math.max
 
 /**
- * Reusable E-Ink-friendly RecyclerView virtualization utilities (D3).
+ * Reusable E-Ink-friendly RecyclerView virtualization utilities (D1/D3).
  *
  * Enforces:
  * - Zero item animation (itemAnimator = null) to prevent ghosting/flicker.
  * - No overscroll glow or fading edge.
  * - DiffUtil-backed ListAdapter keyed by stable item id + fingerprint.
- * - When embedded inside a parent ScrollView with WRAP_CONTENT +
- *   isNestedScrollingEnabled = false, items are laid out eagerly without
- *   viewport recycling (preserving in-place DiffUtil updates); call stepPage()
- *   only when the RecyclerView owns a bounded scrollable viewport.
+ * - True typed ViewHolder recycling (TypedRecyclerAdapter) with zero removeAllViews() on bind.
+ * - Viewport-bounded list/grid helpers (createViewportList / createViewportGrid) and
+ *   whole-item aligned stepViewportPage() so hardware page keys never slice a card mid-row.
  */
 internal data class NativeRecyclerItem(
     val id: String,
@@ -29,6 +29,27 @@ internal data class NativeRecyclerItem(
     val fingerprint: String,
     val payload: Any? = null,
 )
+
+internal class TypedRecyclerAdapter<T, VH : RecyclerView.ViewHolder>(
+    diff: DiffUtil.ItemCallback<T>,
+    private val create: (ViewGroup, Int) -> VH,
+    private val bind: (VH, T) -> Unit,
+    private val viewTypeOf: (T) -> Int = { 0 },
+) : ListAdapter<T, VH>(diff) {
+    override fun getItemViewType(position: Int): Int = viewTypeOf(getItem(position))
+
+    override fun onCreateViewHolder(
+        parent: ViewGroup,
+        viewType: Int,
+    ): VH = create(parent, viewType)
+
+    override fun onBindViewHolder(
+        holder: VH,
+        position: Int,
+    ) {
+        bind(holder, getItem(position))
+    }
+}
 
 internal class NativeRecyclerAdapter(
     private val createItemView: (parent: ViewGroup, viewType: Int) -> View,
@@ -75,7 +96,7 @@ internal class NativeRecyclerAdapter(
     }
 
     companion object {
-        private val DIFF_CALLBACK =
+        val DIFF_CALLBACK =
             object : DiffUtil.ItemCallback<NativeRecyclerItem>() {
                 override fun areItemsTheSame(
                     oldItem: NativeRecyclerItem,
@@ -91,18 +112,30 @@ internal class NativeRecyclerAdapter(
 }
 
 internal object NativeRecyclerList {
-    private fun configureEink(recycler: RecyclerView): RecyclerView =
+    private fun configureEink(
+        recycler: RecyclerView,
+        viewportBounded: Boolean = false,
+    ): RecyclerView =
         recycler.apply {
             itemAnimator = null
             overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalFadingEdgeEnabled = false
             isHorizontalFadingEdgeEnabled = false
-            isNestedScrollingEnabled = false
+            isNestedScrollingEnabled = viewportBounded
+            setItemViewCacheSize(8)
             layoutParams =
-                ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                )
+                if (viewportBounded) {
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        0,
+                        1f,
+                    )
+                } else {
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                }
         }
 
     fun createList(
@@ -114,6 +147,7 @@ internal object NativeRecyclerList {
                 layoutManager = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
                 this.adapter = adapter
             },
+            viewportBounded = false,
         )
 
     fun createGrid(
@@ -126,6 +160,32 @@ internal object NativeRecyclerList {
                 layoutManager = GridLayoutManager(context, max(1, spanCount))
                 this.adapter = adapter
             },
+            viewportBounded = false,
+        )
+
+    fun createViewportList(
+        context: Context,
+        adapter: RecyclerView.Adapter<*>,
+    ): RecyclerView =
+        configureEink(
+            RecyclerView(context).apply {
+                layoutManager = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
+                this.adapter = adapter
+            },
+            viewportBounded = true,
+        )
+
+    fun createViewportGrid(
+        context: Context,
+        spanCount: Int,
+        adapter: RecyclerView.Adapter<*>,
+    ): RecyclerView =
+        configureEink(
+            RecyclerView(context).apply {
+                layoutManager = GridLayoutManager(context, max(1, spanCount))
+                this.adapter = adapter
+            },
+            viewportBounded = true,
         )
 
     fun applyLayoutMode(
@@ -144,6 +204,48 @@ internal object NativeRecyclerList {
             } else {
                 recycler.layoutManager = GridLayoutManager(recycler.context, safeSpan)
             }
+        }
+    }
+
+    /**
+     * Whole-item aligned discrete paging: snaps cleanly to the next/previous full row so
+     * hardware page keys never slice a book card mid-row on E-Ink displays.
+     */
+    fun stepViewportPage(
+        recycler: RecyclerView,
+        direction: Int,
+    ): Boolean {
+        if (direction == 0 || recycler.height <= 0) return false
+        val lm = recycler.layoutManager as? LinearLayoutManager ?: return stepPage(recycler, direction)
+        val itemCount = recycler.adapter?.itemCount ?: 0
+        if (itemCount <= 0) return false
+        if (direction > 0) {
+            if (!recycler.canScrollVertically(1)) return false
+            val lastComplete = lm.findLastCompletelyVisibleItemPosition()
+            val firstVis = lm.findFirstVisibleItemPosition()
+            val target =
+                when {
+                    lastComplete in 0 until (itemCount - 1) -> lastComplete + 1
+                    firstVis in 0 until (itemCount - 1) -> firstVis + 1
+                    else -> return false
+                }
+            lm.scrollToPositionWithOffset(target, 0)
+            return true
+        } else {
+            if (!recycler.canScrollVertically(-1)) return false
+            val firstComplete = lm.findFirstCompletelyVisibleItemPosition()
+            val firstVis = lm.findFirstVisibleItemPosition()
+            val span = if (lm is GridLayoutManager) max(1, lm.spanCount) else 1
+            val visibleSpanCount =
+                if (firstComplete >= 0 && lm.findLastCompletelyVisibleItemPosition() >= firstComplete) {
+                    max(span, lm.findLastCompletelyVisibleItemPosition() - firstComplete + 1)
+                } else {
+                    span
+                }
+            val target = (max(0, if (firstComplete >= 0) firstComplete else firstVis) - visibleSpanCount).coerceAtLeast(0)
+            val aligned = (target / span) * span
+            lm.scrollToPositionWithOffset(aligned, 0)
+            return true
         }
     }
 

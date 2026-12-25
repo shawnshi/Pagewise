@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit
 
 private const val MAX_EXPORT_BYTES = 256L * 1024 * 1024
 private const val MAX_IMPORT_BYTES = 1024L * 1024 * 1024
-private const val EXPORT_PATH = "^cache/export-[A-Za-z0-9-]{1,64}\\.zip$"
+private const val EXPORT_PATH = "^cache/export-[A-Za-z0-9-]{1,64}\\.(?:zip|md|bib|json|tsv|pdf)$"
 private const val IMPORT_PATH = "^cache/import-[A-Za-z0-9-]{1,64}\\.bin$"
 private const val IMPORT_TARGET = "^books/[A-Za-z0-9-]{1,64}\\.[A-Za-z0-9]{1,10}$"
 

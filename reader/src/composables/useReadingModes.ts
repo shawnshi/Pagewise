@@ -808,6 +808,10 @@ export function useReadingModes(opts: UseReadingModesOptions) {
       const src = kwSource.value
       const section = sectionIndexOf(doc)
       if (wantKw && src && section >= 0) {
+        if (!settings.readingMode.wordGuide.enabled || settings.pagewiseCompanion.level !== 'basic') {
+          disposeKeyWordService()
+          return null
+        }
         layer = KeyWordLayer.create(doc, {
           section,
           service: keyWordService(src.bookId),

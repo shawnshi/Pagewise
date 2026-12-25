@@ -179,7 +179,14 @@ export function getDisplayModeCSS(
       font-size: inherit !important;
       font-family: inherit !important;
     }
-    p[data-pw-paragraph="zh"] { line-break: strict; hyphens: none; text-justify: inter-character; }
+    p[data-pw-paragraph="zh"] {
+      line-break: strict;
+      hyphens: none;
+      text-justify: inter-character;
+      text-spacing-trim: trim-start;
+      text-autospace: normal;
+      font-feature-settings: "halt" 1, "vhal" 1, "chws" 1;
+    }
     p[data-pw-paragraph="en"] {
       font-family: ${englishFamily} !important;
       font-size: ${profile === 'mixed' ? '0.96rem' : '1rem'} !important;

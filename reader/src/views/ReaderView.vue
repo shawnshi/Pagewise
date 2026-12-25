@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { blocksReaderTurn, createReaderContext, createReaderSession, isReaderInteractive, readerBackTarget } from '../services/readerSession'
 import { getStorage, type AnnotationRec, type BookMeta } from '../storage'
+import { RangeBackedFile, probeBookStreamSize } from '../storage/rangeFile'
 import { useSettings, resolveEffectiveTypography, prepareTypographyCommit, isEinkHardwareEnvironment } from '../stores/settings'
 import { computeRemainingWidthMm, mmPerCssPx } from '../stores/layout'
 import { useLibrary } from '../stores/library'
@@ -22,9 +23,21 @@ import { ListenPlayer, type ListenFeed } from '../services/listenPlayer'
 import { SentenceCursor, loadListenBookmark, saveListenBookmark, agoBucket, type CursorPos, type ListenBookmark } from '../services/readAloud'
 import { readingArea, followTarget, jumpLine, isOnScreen, followHeld, scrollMotion, type Area } from '../services/readingFocus'
 import { EDGE_VOICES, edgeAvailable, playAudio } from '../services/edgeTts'
-import { KOKORO_VOICES, DEFAULT_KOKORO_SID, kokoroVoiceLabel } from '../services/kokoroVoices'
+import type { KokoroVoice } from '../services/kokoroVoices'
 import { localPack, localTtsSynthesize, refreshLocalPack, localTtsAvailable } from '../services/localTts'
-import LocalTtsPack from '../components/LocalTtsPack.vue'
+const LocalTtsPack = defineAsyncComponent(() => import('../components/LocalTtsPack.vue'))
+const KOKORO_VOICES = ref<readonly KokoroVoice[]>([])
+const DEFAULT_KOKORO_SID = ref(0)
+let kokoroLabelFn: ((v: KokoroVoice, lang: 'zh' | 'en') => string) | null = null
+const kokoroVoiceLabel = (v: KokoroVoice, lang: 'zh' | 'en') => kokoroLabelFn ? kokoroLabelFn(v, lang) : v.name
+async function ensureKokoroCatalog() {
+  if (kokoroLabelFn || !localTtsAvailable()) return
+  const mod = await import('../services/kokoroVoices')
+  KOKORO_VOICES.value = mod.KOKORO_VOICES
+  DEFAULT_KOKORO_SID.value = mod.DEFAULT_KOKORO_SID
+  kokoroLabelFn = mod.kokoroVoiceLabel
+}
+watch(() => settings.ttsEngine, engine => { if (engine === 'local') void ensureKokoroCatalog() }, { immediate: true })
 import LevelSlider from '../components/LevelSlider.vue'
 import { useReadingTimer } from '../composables/useReadingTimer'
 import { usePortraitView } from '../composables/usePortraitView'
@@ -2016,6 +2029,13 @@ function drawListenMark(rects: Array<{ left: number; top: number; width: number;
  * 'force' = 读者主动要看这句 (跳句 / 回到朗读位置): 不管刚才滑没滑过, 不在舒适区就挪过来
  */
 function highlightListen(range: Range, scroll: boolean | 'force' = true) {
+  const isEink = Boolean(lateModes.value?.einkActive.value || lateModes.value?.einkDevice || settings.readingMode.eink.enabled)
+  // D5: Suppress per-sentence DOM highlight flashes while actively playing on E-Ink;
+  // page-turn-only REGAL keeps the display calm. Show static underline when paused or explicitly jumped.
+  if (isEink && ttsState.value === 'playing' && scroll !== 'force') {
+    if (scroll) followText(range, false)
+    return
+  }
   clearListenHighlight()
   const doc = range.startContainer.ownerDocument
   const target = view.renderer.getContents?.()?.find((c: any) => c.doc === doc)
@@ -2130,7 +2150,9 @@ function checkListenOnScreen() {
   else if (listenDetached.value) listenDetached.value = false
 }
 
-// 换正文主题 / 开关墨水屏: 朗读句标记跟着换色, 不挪视图
+watch(ttsState, (next, prev) => {
+  if (prev === 'playing' && next !== 'playing') flushListenBookmark()
+})
 watch(listenMark, () => {
   if (ttsState.value === 'stopped' || listenDetached.value) return
   const range = listenRange()
@@ -2176,25 +2198,52 @@ function measurePace(key: string) {
 // ---- 断点续读: 每句开始时记下位置 (CFI), 下次从这句接着听 ----
 const listenBookmark = ref<ListenBookmark | null>(loadListenBookmark(bookId))
 let bookmarkTimer: ReturnType<typeof setTimeout> | undefined
+let pendingBookmarkKey = ''
+let lastBookmarkSavedAt = 0
+const BOOKMARK_THROTTLE_MS = 15_000
+
+async function persistBookmarkNow(key: string) {
+  if (!key) return
+  lastBookmarkSavedAt = Date.now()
+  const { index, pos } = parseKey(key)
+  const doc = await docForSection(index)
+  if (!doc) return
+  const c = new SentenceCursor(doc)
+  c.pos = pos
+  const range = c.current()
+  if (!range) return
+  let cfi = ''
+  try { cfi = view.getCFI(index, range) } catch { return }
+  // 翻到别处时页面上的章名不是朗读处的, 沿用上一次的
+  const chapter = listenDetached.value ? (listenBookmark.value?.chapter ?? chapterLabel.value) : chapterLabel.value
+  const mark: ListenBookmark = { cfi, chapter, snippet: c.text(range).slice(0, 28), at: Date.now() }
+  listenBookmark.value = mark
+  saveListenBookmark(bookId, mark)
+}
+
+function flushListenBookmark() {
+  clearTimeout(bookmarkTimer)
+  bookmarkTimer = undefined
+  if (pendingBookmarkKey) {
+    const key = pendingBookmarkKey
+    pendingBookmarkKey = ''
+    void persistBookmarkNow(key)
+  }
+}
 
 function saveBookmarkFor(key: string) {
+  pendingBookmarkKey = key
   clearTimeout(bookmarkTimer)
-  bookmarkTimer = setTimeout(async () => {
-    const { index, pos } = parseKey(key)
-    const doc = await docForSection(index)
-    if (!doc) return
-    const c = new SentenceCursor(doc)
-    c.pos = pos
-    const range = c.current()
-    if (!range) return
-    let cfi = ''
-    try { cfi = view.getCFI(index, range) } catch { return }
-    // 翻到别处时页面上的章名不是朗读处的, 沿用上一次的
-    const chapter = listenDetached.value ? (listenBookmark.value?.chapter ?? chapterLabel.value) : chapterLabel.value
-    const mark: ListenBookmark = { cfi, chapter, snippet: c.text(range).slice(0, 28), at: Date.now() }
-    listenBookmark.value = mark
-    saveListenBookmark(bookId, mark)
-  }, 400)
+  const elapsed = Date.now() - lastBookmarkSavedAt
+  const waitMs = ttsState.value === 'playing' && lastBookmarkSavedAt > 0
+    ? Math.max(400, BOOKMARK_THROTTLE_MS - elapsed)
+    : 400
+  bookmarkTimer = setTimeout(() => {
+    bookmarkTimer = undefined
+    const target = pendingBookmarkKey
+    pendingBookmarkKey = ''
+    void persistBookmarkNow(target)
+  }, waitMs)
 }
 
 /** 断点所在句的位置; 断点在显示中的分节时同时给出 Range */
@@ -4104,15 +4153,26 @@ onMounted(async () => {
     if (!readerContext.current(context)) return
     annotations.value = storedAnnotations
 
-    const blob = await storage.getBookFile(bookId)
-    if (!readerContext.current(context)) return
-    nativeSpeechBlob = blob
     let file: File
-    if (isTextLike(meta.value.format)) {
-      const { epub } = await convertToEpub(blob, meta.value.fileName, meta.value.format as 'txt' | 'md', textConversion.signal)
-      file = new File([epub], `${meta.value.title}.epub`, { type: 'application/epub+zip' })
+    const streamUrl = !isTextLike(meta.value.format) && storage.getBookStreamUrl
+      ? await storage.getBookStreamUrl(bookId).catch(() => undefined)
+      : undefined
+    const probedSize = streamUrl ? await probeBookStreamSize(streamUrl) : null
+    if (!readerContext.current(context)) return
+    if (streamUrl && probedSize && probedSize > 0) {
+      const ranged = new RangeBackedFile(streamUrl, probedSize, meta.value.fileName)
+      nativeSpeechBlob = ranged as unknown as Blob
+      file = ranged as unknown as File
     } else {
-      file = new File([blob], meta.value.fileName)
+      const blob = await storage.getBookFile(bookId)
+      if (!readerContext.current(context)) return
+      nativeSpeechBlob = blob
+      if (isTextLike(meta.value.format)) {
+        const { epub } = await convertToEpub(blob, meta.value.fileName, meta.value.format as 'txt' | 'md', textConversion.signal)
+        file = new File([epub], `${meta.value.title}.epub`, { type: 'application/epub+zip' })
+      } else {
+        file = new File([blob], meta.value.fileName)
+      }
     }
 
     await import('foliate-js/view.js')
@@ -6184,6 +6244,9 @@ onBeforeRouteLeave(async () => {
 .tts-mini-dot.paused {
   background: var(--text-3);
   animation: none;
+}
+.lr-eink .tts-mini-dot {
+  animation: none !important;
 }
 @keyframes tts-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }

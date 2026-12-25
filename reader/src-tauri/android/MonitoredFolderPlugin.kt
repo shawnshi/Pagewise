@@ -54,6 +54,7 @@ class MonitoredFolderPlugin(
     private val admission = Any()
     private val enumerationLane = Lane()
     private val interactiveLane = Lane()
+    private val rangeExecutor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(32))
     private val selecting = AtomicBoolean(false)
     private var view: WebView? = null
     private var watching = false
@@ -138,10 +139,12 @@ class MonitoredFolderPlugin(
         watching = false
         removeObserver()
         stops.forEach { it() }
+        io.closeDescriptors()
         pendingPicker?.reject("unavailable", "unavailable")
         pendingPicker = null
         enumerationLane.executor.shutdownNow()
         interactiveLane.executor.shutdownNow()
+        rangeExecutor.shutdownNow()
         view = null
     }
 
@@ -417,6 +420,66 @@ class MonitoredFolderPlugin(
         work(invoke, lane = interactiveLane) { cancellation, deadline ->
             val args = invoke.getArgs()
             io.read(args.getString("folderId"), args.getString("documentId"), cancellation, deadline)
+        }
+
+    private fun rangeWork(
+        invoke: Invoke,
+        timeoutMs: Long = 15000,
+        action: (CancellationSignal, Long) -> JSObject,
+    ) {
+        if (destroyed) {
+            invoke.reject("unavailable", "unavailable")
+            return
+        }
+        val cancellation = CancellationSignal()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        val settled = AtomicBoolean(false)
+        val timeout =
+            Runnable {
+                if (settled.compareAndSet(false, true)) invoke.reject("unavailable", "unavailable")
+                cancellation.cancel()
+            }
+        handler.postDelayed(timeout, timeoutMs)
+        try {
+            rangeExecutor.execute {
+                try {
+                    if (destroyed || settled.get()) {
+                        if (settled.compareAndSet(false, true)) invoke.reject("unavailable", "unavailable")
+                        return@execute
+                    }
+                    val result = action(cancellation, deadline)
+                    if (settled.compareAndSet(false, true)) invoke.resolve(result)
+                } catch (error: Exception) {
+                    if (settled.compareAndSet(false, true)) reject(invoke, error)
+                } finally {
+                    handler.removeCallbacks(timeout)
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            handler.removeCallbacks(timeout)
+            if (settled.compareAndSet(false, true)) invoke.reject("busy", "busy")
+        }
+    }
+
+    @Command
+    fun stat(invoke: Invoke) =
+        rangeWork(invoke) { cancellation, deadline ->
+            val args = invoke.getArgs()
+            io.stat(args.getString("folderId"), args.getString("documentId"), cancellation, deadline)
+        }
+
+    @Command
+    fun readRange(invoke: Invoke) =
+        rangeWork(invoke) { cancellation, deadline ->
+            val args = invoke.getArgs()
+            io.readRange(
+                args.getString("folderId"),
+                args.getString("documentId"),
+                args.getLong("offset"),
+                args.getInt("length"),
+                cancellation,
+                deadline,
+            )
         }
 
     @Command

@@ -10,7 +10,7 @@ struct FolderPlugin(PluginHandle<tauri::Wry>);
 
 #[derive(Serialize)]
 pub struct FolderError {
-    code: String,
+    pub(crate) code: String,
 }
 
 fn error(code: &str) -> FolderError {
@@ -28,7 +28,7 @@ pub fn init() -> TauriPlugin<tauri::Wry> {
         .build()
 }
 
-async fn call(
+pub(crate) async fn call(
     app: tauri::AppHandle,
     command: &'static str,
     args: Value,
@@ -108,4 +108,34 @@ pub async fn watch_monitored_folder(
     enabled: bool,
 ) -> Result<Value, FolderError> {
     call(app, "watch", json!({ "enabled": enabled })).await
+}
+
+#[tauri::command]
+pub async fn stat_monitored_file(
+    app: tauri::AppHandle,
+    folder_id: String,
+    document_id: String,
+) -> Result<Value, FolderError> {
+    call(
+        app,
+        "stat",
+        json!({ "folderId": folder_id, "documentId": document_id }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn read_monitored_range(
+    app: tauri::AppHandle,
+    folder_id: String,
+    document_id: String,
+    offset: u64,
+    length: u32,
+) -> Result<Value, FolderError> {
+    call(
+        app,
+        "readRange",
+        json!({ "folderId": folder_id, "documentId": document_id, "offset": offset, "length": length }),
+    )
+    .await
 }

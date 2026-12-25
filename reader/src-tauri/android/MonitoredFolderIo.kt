@@ -20,6 +20,8 @@ import java.util.ArrayDeque
 import java.util.UUID
 
 private const val MAX_READ_BYTES = 64L * 1024 * 1024
+private const val MAX_STREAM_BYTES = 2L * 1024 * 1024 * 1024
+private const val MAX_RANGE_BYTES = 2 * 1024 * 1024
 
 /** Shared SAF authority and bounded IO; owns application context, never an Activity or WebView. */
 internal class MonitoredFolderIo(
@@ -28,6 +30,163 @@ internal class MonitoredFolderIo(
     private val resolver get() = context.contentResolver
     private val preferences = context.getSharedPreferences("pagewise-monitored-folder", Context.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
+    private val fdCache =
+        object : android.util.LruCache<String, android.os.ParcelFileDescriptor>(4) {
+            override fun entryRemoved(
+                evicted: Boolean,
+                key: String,
+                oldValue: android.os.ParcelFileDescriptor,
+                newValue: android.os.ParcelFileDescriptor?,
+            ) {
+                if (oldValue !== newValue) {
+                    try {
+                        oldValue.close()
+                    } catch (_: IOException) {
+                    }
+                }
+            }
+        }
+
+    fun closeDescriptors() {
+        synchronized(fdCache) {
+            fdCache.evictAll()
+        }
+    }
+
+    private fun openAuthorizedFd(
+        folderId: String,
+        documentId: String,
+        cancellation: CancellationSignal,
+        deadline: Long,
+    ): Pair<android.os.ParcelFileDescriptor, Long> {
+        val folder = authorized(folderId)
+        if (!validId(documentId) || documentId == DocumentsContract.getTreeDocumentId(folder.uri)) throw Failure("invalid_reference")
+        val root = DocumentsContract.buildDocumentUriUsingTree(folder.uri, DocumentsContract.getTreeDocumentId(folder.uri))
+        val document = DocumentsContract.buildDocumentUriUsingTree(folder.uri, documentId)
+        if (!DocumentsContract.isChildDocument(resolver, root, document)) throw Failure("invalid_reference")
+        var size = -1L
+        resolver
+            .query(
+                document,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                ),
+                null,
+                null,
+                null,
+                cancellation,
+            )?.use {
+                if (!it.moveToFirst()) throw Failure("not_found")
+                if (!supported(it.getString(0)) || it.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    throw Failure("invalid_reference")
+                }
+                size = if (it.isNull(2)) -1L else it.getLong(2)
+                if (size > MAX_STREAM_BYTES) throw Failure("resource_limit")
+            } ?: throw Failure("unavailable")
+        check(cancellation, deadline)
+        val cacheKey = "$folderId::$documentId"
+        val pfd =
+            synchronized(fdCache) {
+                fdCache.get(cacheKey)?.takeIf { it.fileDescriptor.valid() }
+                    ?: (resolver.openFileDescriptor(document, "r", cancellation) ?: throw Failure("unavailable")).also {
+                        fdCache.put(cacheKey, it)
+                    }
+            }
+        val effectiveSize = if (size >= 0L) size else pfd.statSize.coerceAtLeast(0L)
+        return pfd to effectiveSize
+    }
+
+    fun stat(
+        folderId: String,
+        documentId: String,
+        cancellation: CancellationSignal,
+        deadline: Long,
+    ): JSObject {
+        val folder = authorized(folderId)
+        if (!validId(documentId) || documentId == DocumentsContract.getTreeDocumentId(folder.uri)) throw Failure("invalid_reference")
+        val root = DocumentsContract.buildDocumentUriUsingTree(folder.uri, DocumentsContract.getTreeDocumentId(folder.uri))
+        val document = DocumentsContract.buildDocumentUriUsingTree(folder.uri, documentId)
+        if (!DocumentsContract.isChildDocument(resolver, root, document)) throw Failure("invalid_reference")
+        resolver
+            .query(
+                document,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                ),
+                null,
+                null,
+                null,
+                cancellation,
+            )?.use {
+                if (!it.moveToFirst()) throw Failure("not_found")
+                val name = it.getString(0)
+                val mime = it.getString(1) ?: "application/octet-stream"
+                if (!supported(name) || mime == DocumentsContract.Document.MIME_TYPE_DIR) throw Failure("invalid_reference")
+                val size = if (it.isNull(2)) -1L else it.getLong(2)
+                if (size > MAX_STREAM_BYTES) throw Failure("resource_limit")
+                val resolvedSize =
+                    if (size >= 0L) {
+                        size
+                    } else {
+                        val (pfd, statSize) = openAuthorizedFd(folderId, documentId, cancellation, deadline)
+                        if (statSize > 0L) statSize else pfd.statSize.coerceAtLeast(0L)
+                    }
+                return JSObject().put("name", name).put("mimeType", mime).put("size", resolvedSize)
+            } ?: throw Failure("unavailable")
+    }
+
+    fun readRange(
+        folderId: String,
+        documentId: String,
+        offset: Long,
+        length: Int,
+        cancellation: CancellationSignal,
+        deadline: Long,
+    ): JSObject {
+        if (offset < 0L || length <= 0 || length > MAX_RANGE_BYTES) throw Failure("invalid_payload")
+        val (pfd, totalSize) = openAuthorizedFd(folderId, documentId, cancellation, deadline)
+        val clampedLen =
+            if (totalSize > 0L) {
+                if (offset >= totalSize) return JSObject().put("data", "").put("size", totalSize).put("read", 0)
+                minOf(length.toLong(), totalSize - offset).toInt()
+            } else {
+                length
+            }
+        val buf = ByteArray(clampedLen)
+        var totalRead = 0
+        try {
+            while (totalRead < clampedLen) {
+                check(cancellation, deadline)
+                val n = android.system.Os.pread(pfd.fileDescriptor, buf, totalRead, clampedLen - totalRead, offset + totalRead)
+                if (n <= 0) break
+                totalRead += n
+            }
+        } catch (err: android.system.ErrnoException) {
+            if (err.errno != android.system.OsConstants.ESPIPE) throw Failure("io_error")
+            val document = DocumentsContract.buildDocumentUriUsingTree(authorized(folderId).uri, documentId)
+            resolver.openInputStream(document)?.use { input ->
+                var remainingSkip = offset
+                while (remainingSkip > 0L) {
+                    check(cancellation, deadline)
+                    val skipped = input.skip(remainingSkip)
+                    if (skipped <= 0L) break
+                    remainingSkip -= skipped
+                }
+                while (totalRead < clampedLen) {
+                    check(cancellation, deadline)
+                    val n = input.read(buf, totalRead, clampedLen - totalRead)
+                    if (n < 0) break
+                    totalRead += n
+                }
+            } ?: throw Failure("unavailable")
+        }
+        val encoded = android.util.Base64.encodeToString(buf, 0, totalRead, android.util.Base64.NO_WRAP)
+        return JSObject().put("data", encoded).put("size", totalSize).put("read", totalRead)
+    }
 
     class Failure(
         val code: String,
