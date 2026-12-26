@@ -17,6 +17,7 @@ const legacyContracts = [
 const legacyFixtures = new Set([
   'reader/scripts/test-companion-compat.mjs',
   'reader/scripts/test-companion-names.mjs',
+  'reader/scripts/test-native-state.mjs',
   'reader/src/services/PagewiseCompanion/compatibility.ts',
 ])
 

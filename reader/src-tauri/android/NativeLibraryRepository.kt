@@ -138,6 +138,49 @@ internal class NativeLibraryRepository(
                     "updated_at INTEGER NOT NULL)",
             )
             database.execSQL("CREATE INDEX IF NOT EXISTS idx_ai_artifacts_book ON ai_artifacts(book_id, updated_at DESC)")
+            database.execSQL(
+                "CREATE TABLE IF NOT EXISTS book_chunks (" +
+                    "id TEXT PRIMARY KEY, " +
+                    "book_id TEXT NOT NULL, " +
+                    "spine_index INTEGER NOT NULL DEFAULT 0, " +
+                    "block_index INTEGER NOT NULL DEFAULT 0, " +
+                    "page_number INTEGER NOT NULL DEFAULT 0, " +
+                    "chapter TEXT NOT NULL DEFAULT '', " +
+                    "locator TEXT NOT NULL DEFAULT '', " +
+                    "text TEXT NOT NULL, " +
+                    "char_hash TEXT NOT NULL DEFAULT '', " +
+                    "updated_at INTEGER NOT NULL)",
+            )
+            database.execSQL("CREATE INDEX IF NOT EXISTS idx_book_chunks_book ON book_chunks(book_id, spine_index, block_index)")
+            database.execSQL(
+                "CREATE TABLE IF NOT EXISTS ai_task_queue (" +
+                    "id TEXT PRIMARY KEY, " +
+                    "book_id TEXT NOT NULL, " +
+                    "kind TEXT NOT NULL, " +
+                    "payload_json TEXT NOT NULL, " +
+                    "status TEXT NOT NULL DEFAULT 'pending', " +
+                    "error_msg TEXT NOT NULL DEFAULT '', " +
+                    "created_at INTEGER NOT NULL, " +
+                    "updated_at INTEGER NOT NULL)",
+            )
+            database.execSQL("CREATE INDEX IF NOT EXISTS idx_ai_task_queue_status ON ai_task_queue(status, created_at)",
+            )
+            database.execSQL(
+                "CREATE TABLE IF NOT EXISTS srs_cards (" +
+                    "id TEXT PRIMARY KEY, " +
+                    "book_id TEXT NOT NULL, " +
+                    "front TEXT NOT NULL, " +
+                    "back TEXT NOT NULL, " +
+                    "locator TEXT NOT NULL DEFAULT '', " +
+                    "stability REAL NOT NULL DEFAULT 1.0, " +
+                    "difficulty REAL NOT NULL DEFAULT 5.0, " +
+                    "reps INTEGER NOT NULL DEFAULT 0, " +
+                    "lapses INTEGER NOT NULL DEFAULT 0, " +
+                    "due_at INTEGER NOT NULL, " +
+                    "last_review_at INTEGER NOT NULL DEFAULT 0, " +
+                    "updated_at INTEGER NOT NULL)",
+            )
+            database.execSQL("CREATE INDEX IF NOT EXISTS idx_srs_cards_due ON srs_cards(due_at, updated_at DESC)")
         }
     }
 
@@ -329,6 +372,38 @@ internal class NativeLibraryRepository(
 
                 "aiArtifactDelete" -> {
                     transaction { aiArtifactDelete(payload) }
+                }
+
+                "aiQueueEnqueue" -> {
+                    transaction { aiQueueEnqueue(payload) }
+                }
+
+                "aiQueueList" -> {
+                    aiQueueList(payload)
+                }
+
+                "aiQueueUpdate" -> {
+                    transaction { aiQueueUpdate(payload) }
+                }
+
+                "aiQueueDelete" -> {
+                    transaction { aiQueueDelete(payload) }
+                }
+
+                "srsCardListDue" -> {
+                    transaction { srsCardListDue(payload) }
+                }
+
+                "srsCardUpsert" -> {
+                    transaction { srsCardUpsert(payload) }
+                }
+
+                "srsCardReview" -> {
+                    transaction { srsCardReview(payload) }
+                }
+
+                "srsCardDelete" -> {
+                    transaction { srsCardDelete(payload) }
                 }
 
                 "statisticsSummary" -> {
@@ -1879,6 +1954,250 @@ internal class NativeLibraryRepository(
         ensureAdditiveSchema()
         val idVal = id(payload)
         execute("DELETE FROM ai_artifacts WHERE id=?", listOf(idVal))
+        return JSONObject().put("ok", true).put("removed", true)
+    }
+
+    private fun aiQueueEnqueue(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val idVal = jStr(payload, "id").ifBlank { java.util.UUID.randomUUID().toString() }
+        val bookId = text(payload, "bookId", 4096)
+        val kind = jStr(payload, "kind", "question").take(64)
+        val payloadJson = jStr(payload, "payloadJson", "{}").take(65536)
+        val now = System.currentTimeMillis()
+        execute(
+            "INSERT OR REPLACE INTO ai_task_queue(id, book_id, kind, payload_json, status, error_msg, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            listOf(idVal, bookId, kind, payloadJson, "pending", "", now, now),
+        )
+        return JSONObject().put("ok", true).put("id", idVal).put("updatedAt", now)
+    }
+
+    private fun aiQueueList(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val status = jStr(payload, "status", "").trim()
+        val resultRows =
+            if (status.isNotEmpty()) {
+                rows(
+                    "SELECT id, book_id, kind, payload_json, status, error_msg, created_at, updated_at FROM ai_task_queue WHERE status=? ORDER BY created_at ASC LIMIT 200",
+                    listOf(status),
+                )
+            } else {
+                rows(
+                    "SELECT id, book_id, kind, payload_json, status, error_msg, created_at, updated_at FROM ai_task_queue ORDER BY created_at DESC LIMIT 200",
+                )
+            }
+        val items = JSONArray()
+        for (r in resultRows) {
+            items.put(
+                JSONObject()
+                    .put("id", r["id"] ?: "")
+                    .put("bookId", r["book_id"] ?: "")
+                    .put("kind", r["kind"] ?: "question")
+                    .put("payloadJson", r["payload_json"] ?: "{}")
+                    .put("status", r["status"] ?: "pending")
+                    .put("errorMsg", r["error_msg"] ?: "")
+                    .put("createdAt", r["created_at"]?.toLongOrNull() ?: 0L)
+                    .put("updatedAt", r["updated_at"]?.toLongOrNull() ?: 0L),
+            )
+        }
+        return JSONObject().put("ok", true).put("items", items)
+    }
+
+    private fun aiQueueUpdate(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val idVal = id(payload)
+        val status = text(payload, "status", 32)
+        if (status !in setOf("pending", "done", "failed")) fail("invalid_payload")
+        val errorMsg = jStr(payload, "errorMsg", "").take(500)
+        val now = System.currentTimeMillis()
+        execute(
+            "UPDATE ai_task_queue SET status=?, error_msg=?, updated_at=? WHERE id=?",
+            listOf(status, errorMsg, now, idVal),
+        )
+        return JSONObject().put("ok", true).put("id", idVal).put("status", status)
+    }
+
+    private fun aiQueueDelete(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val idVal = id(payload)
+        execute("DELETE FROM ai_task_queue WHERE id=?", listOf(idVal))
+        return JSONObject().put("ok", true).put("removed", true)
+    }
+
+    private fun srsCardDto(row: Map<String, String?>): JSONObject =
+        JSONObject()
+            .put("id", row["id"] ?: "")
+            .put("bookId", row["book_id"] ?: "")
+            .put("bookTitle", row["book_title"] ?: "")
+            .put("front", row["front"] ?: "")
+            .put("back", row["back"] ?: "")
+            .put("locator", row["locator"] ?: "")
+            .put("stability", row["stability"]?.toDoubleOrNull() ?: 1.0)
+            .put("difficulty", row["difficulty"]?.toDoubleOrNull() ?: 5.0)
+            .put("reps", row["reps"]?.toIntOrNull() ?: 0)
+            .put("lapses", row["lapses"]?.toIntOrNull() ?: 0)
+            .put("dueAt", row["due_at"]?.toLongOrNull() ?: 0L)
+            .put("lastReviewAt", row["last_review_at"]?.toLongOrNull() ?: 0L)
+            .put("updatedAt", row["updated_at"]?.toLongOrNull() ?: 0L)
+
+    private fun srsCardListDue(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val nowMs = if (payload.has("nowMs")) payload.optLong("nowMs", System.currentTimeMillis()) else System.currentTimeMillis()
+        val limit = payload.optInt("limit", 20).coerceIn(1, 100)
+        val bookId = jStr(payload, "bookId", "").trim()
+        val seedIfEmpty = payload.optBoolean("seedIfEmpty", true)
+
+        if (seedIfEmpty) {
+            val totalCount = rows("SELECT COUNT(*) AS cnt FROM srs_cards").singleOrNull()?.get("cnt")?.toIntOrNull() ?: 0
+            if (totalCount == 0) {
+                val annRows =
+                    rows(
+                        "SELECT id, book_id, text, note, cfi FROM annotations " +
+                            "WHERE LENGTH(TRIM(COALESCE(text, '') || COALESCE(note, ''))) > 0 " +
+                            "ORDER BY created_at DESC LIMIT 12",
+                    )
+                for (a in annRows) {
+                    val annId = a["id"] ?: continue
+                    val bid = a["book_id"] ?: continue
+                    val rawText = a["text"].orEmpty().trim()
+                    val rawNote = a["note"].orEmpty().trim()
+                    val front = rawText.ifBlank { rawNote }.take(600)
+                    if (front.isBlank()) continue
+                    val back =
+                        if (rawText.isNotBlank() && rawNote.isNotBlank()) {
+                            rawNote.take(800)
+                        } else {
+                            "回溯原文上下文，尝试用一句话复述核心论据。"
+                        }
+                    execute(
+                        "INSERT OR IGNORE INTO srs_cards(id, book_id, front, back, locator, stability, difficulty, reps, lapses, due_at, last_review_at, updated_at) " +
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        listOf("ann:$annId", bid, front, back, a["cfi"].orEmpty(), 1.0, 5.0, 0, 0, nowMs, 0L, nowMs),
+                    )
+                }
+            }
+        }
+
+        val countSql =
+            if (bookId.isNotEmpty()) {
+                "SELECT COUNT(*) AS cnt FROM srs_cards WHERE book_id=? AND due_at<=?"
+            } else {
+                "SELECT COUNT(*) AS cnt FROM srs_cards WHERE due_at<=?"
+            }
+        val countArgs = if (bookId.isNotEmpty()) listOf(bookId, nowMs.toString()) else listOf(nowMs.toString())
+        val totalDue = rows(countSql, countArgs).singleOrNull()?.get("cnt")?.toIntOrNull() ?: 0
+
+        val listSql =
+            if (bookId.isNotEmpty()) {
+                "SELECT s.*, COALESCE(b.title, '') AS book_title FROM srs_cards s LEFT JOIN books b ON b.id=s.book_id " +
+                    "WHERE s.book_id=? AND s.due_at<=? ORDER BY s.due_at ASC, s.updated_at DESC LIMIT $limit"
+            } else {
+                "SELECT s.*, COALESCE(b.title, '') AS book_title FROM srs_cards s LEFT JOIN books b ON b.id=s.book_id " +
+                    "WHERE s.due_at<=? ORDER BY s.due_at ASC, s.updated_at DESC LIMIT $limit"
+            }
+        val listRows = rows(listSql, countArgs)
+        val cards = JSONArray()
+        for (r in listRows) cards.put(srsCardDto(r))
+        return JSONObject().put("ok", true).put("totalDue", totalDue).put("cards", cards)
+    }
+
+    private fun srsCardUpsert(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val idVal = jStr(payload, "id").ifBlank { java.util.UUID.randomUUID().toString() }
+        val bookId = text(payload, "bookId", 4096)
+        val front = text(payload, "front", 2000)
+        val back = jStr(payload, "back", "").take(4000)
+        val locator = jStr(payload, "locator", "").take(2048)
+        val now = System.currentTimeMillis()
+        val stability = payload.optDouble("stability", 1.0).let { if (it.isFinite() && it >= 0.25) it else 1.0 }
+        val difficulty = payload.optDouble("difficulty", 5.0).let { if (it.isFinite()) it.coerceIn(1.0, 10.0) else 5.0 }
+        val reps = payload.optInt("reps", 0).coerceAtLeast(0)
+        val lapses = payload.optInt("lapses", 0).coerceAtLeast(0)
+        val dueAt = if (payload.has("dueAt")) payload.optLong("dueAt", now) else now
+        val lastReviewAt = payload.optLong("lastReviewAt", 0L).coerceAtLeast(0L)
+        val updatedAt = if (payload.has("updatedAt")) payload.optLong("updatedAt", now) else now
+        execute(
+            "INSERT OR REPLACE INTO srs_cards(id, book_id, front, back, locator, stability, difficulty, reps, lapses, due_at, last_review_at, updated_at) " +
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            listOf(idVal, bookId, front, back, locator, stability, difficulty, reps, lapses, dueAt, lastReviewAt, updatedAt),
+        )
+        return JSONObject().put("ok", true).put("id", idVal).put("updatedAt", updatedAt)
+    }
+
+    private fun srsCardReview(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val idVal = id(payload)
+        val rating = payload.optInt("rating", 0)
+        if (rating !in 1..4) fail("invalid_payload")
+        val nowMs = if (payload.has("nowMs")) payload.optLong("nowMs", System.currentTimeMillis()) else System.currentTimeMillis()
+        val existing =
+            rows(
+                "SELECT s.*, COALESCE(b.title, '') AS book_title FROM srs_cards s LEFT JOIN books b ON b.id=s.book_id WHERE s.id=?",
+                listOf(idVal),
+            ).singleOrNull() ?: fail("not_found")
+
+        val s = (existing["stability"]?.toDoubleOrNull() ?: 1.0).coerceAtLeast(0.25)
+        val d = (existing["difficulty"]?.toDoubleOrNull() ?: 5.0).coerceIn(1.0, 10.0)
+        val reps = (existing["reps"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
+        val lapses = (existing["lapses"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
+
+        val hardStability = (s * 1.2).coerceAtLeast(1.0)
+        val hardInterval = Math.round(hardStability).toInt().coerceAtLeast(1)
+        val baseGood = if (reps == 0) (s * 2.0).coerceAtLeast(2.0) else (s * (2.5 - 0.12 * d).coerceAtLeast(1.4)).coerceAtLeast(2.0)
+        val goodInterval = Math.round(baseGood).toInt().coerceAtLeast(hardInterval + 1)
+        val baseEasy = (s * (3.4 - 0.12 * d).coerceAtLeast(2.0)).coerceAtLeast(4.0)
+        val easyInterval = Math.round(baseEasy).toInt().coerceAtLeast(goodInterval + 1)
+
+        var nextS = s
+        var nextD = d
+        var nextReps = reps
+        var nextLapses = lapses
+        var intervalDays = 0.25
+        when (rating) {
+            1 -> {
+                nextLapses = lapses + 1
+                nextReps = 0
+                nextD = (d + 1.2).coerceIn(1.0, 10.0)
+                nextS = (s * 0.4).coerceAtLeast(0.25)
+                intervalDays = 0.25
+            }
+            2 -> {
+                nextReps = reps + 1
+                nextD = (d + 0.4).coerceIn(1.0, 10.0)
+                nextS = hardStability
+                intervalDays = hardInterval.toDouble()
+            }
+            3 -> {
+                nextReps = reps + 1
+                nextD = (d - 0.1).coerceIn(1.0, 10.0)
+                intervalDays = goodInterval.toDouble()
+                nextS = baseGood.coerceAtLeast(intervalDays)
+            }
+            else -> {
+                nextReps = reps + 1
+                nextD = (d - 0.6).coerceIn(1.0, 10.0)
+                intervalDays = easyInterval.toDouble()
+                nextS = baseEasy.coerceAtLeast(intervalDays)
+            }
+        }
+        val roundedS = Math.round(nextS * 100.0) / 100.0
+        val roundedD = Math.round(nextD * 100.0) / 100.0
+        val dueAt = nowMs + Math.round(intervalDays * 86_400_000.0)
+        execute(
+            "UPDATE srs_cards SET stability=?, difficulty=?, reps=?, lapses=?, due_at=?, last_review_at=?, updated_at=? WHERE id=?",
+            listOf(roundedS, roundedD, nextReps, nextLapses, dueAt, nowMs, nowMs, idVal),
+        )
+        val updated =
+            rows(
+                "SELECT s.*, COALESCE(b.title, '') AS book_title FROM srs_cards s LEFT JOIN books b ON b.id=s.book_id WHERE s.id=?",
+                listOf(idVal),
+            ).singleOrNull() ?: existing
+        return JSONObject().put("ok", true).put("intervalDays", intervalDays).put("card", srsCardDto(updated))
+    }
+
+    private fun srsCardDelete(payload: JSONObject): JSONObject {
+        ensureAdditiveSchema()
+        val idVal = id(payload)
+        execute("DELETE FROM srs_cards WHERE id=?", listOf(idVal))
         return JSONObject().put("ok", true).put("removed", true)
     }
 

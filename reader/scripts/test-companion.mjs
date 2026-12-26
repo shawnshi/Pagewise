@@ -1,7 +1,7 @@
 // 伴读的纯函数契约: 提示词 / NDJSON 流式解析 / 编号映射 / 术语锚定 / 密度过滤 / 缓存键 / 体裁识别 / 额度换算 / relay 与客户端提示词同源
 // node --experimental-strip-types --test scripts/test-companion.mjs
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import {
   buildChatBody,
@@ -27,7 +27,6 @@ import { bookRange, cacheKey, createMemoryCache, feedbackKey, sectionKey } from 
 import { companionCSS, companionColors, companionThemeName, COMPANION_PRIORITY } from '../src/services/PagewiseCompanion/theme.ts'
 import { splitSentences } from '../src/services/readAloud.ts'
 import { applyCompanionAction, companionOn, effectiveLevels, migrateLevel, normalizeLevel, smartOnFor } from '../src/services/PagewiseCompanion/level.ts'
-import { CHAT_MODEL, LEGACY_MODELS, quotaDay, rateLimited, sseToNdjson } from '../relay/src/lib.js'
 
 const sentences = (text, lang = 'zh') => splitSentences(text, lang).map(s => text.slice(s.start, s.end))
 const blocksOf = (paras, lang) => paras.map((p, i) => ({ block: i, sentences: sentences(p, lang) }))
@@ -99,13 +98,8 @@ test('relay 请求校验: 只接受固定 schema, 白名单字段, 长度上限'
   assert.equal(clean.knownTerms.length, 30)
 })
 
-test('relay 与客户端提示词同源: relay 直接 import prompt.ts, 不自带提示词', () => {
-  const src = readFileSync(new URL('../relay/src/index.js', import.meta.url), 'utf8')
-  assert.match(src, /from '\.\.\/\.\.\/src\/services\/PagewiseCompanion\/prompt\.ts'/)
-  assert.match(src, /buildChatBody\(req, /)
-  assert.doesNotMatch(src, /你是严谨的阅读导读者|NDJSON：每行/)
-  // Worker 入口只能有 default 导出 (具名导出会被当成 handler)
-  assert.doesNotMatch(src, /^export (const|function|async function|class) /m)
+test('retired relay directory remains absent in Android-only own-key builds', () => {
+  assert.equal(existsSync(new URL('../relay', import.meta.url)), false)
 })
 
 // ---- 分块与编号 ----
@@ -172,17 +166,6 @@ test('SSE 增量: 自带密钥直连时抽出 delta.content', () => {
   for (let i = 0; i < raw.length; i += 5) text += sse.feed(raw.slice(i, i + 5))
   assert.equal(text, '{"t":"key","s":"1.1"}\n')
   assert.equal(sse.done, true)
-})
-
-test('relay SSE → NDJSON 转换: 只转发 JSON 对象行, 返回累计输出', async () => {
-  const ev = c => `data: ${JSON.stringify({ choices: [{ delta: { content: c } }] })}\n\n`
-  const body = ev('```\n{"t":"key","s"') + ev(':"1.1"}\n{"t":"gi') + ev('st","p":1,"text":"x"}') + 'data: [DONE]\n\n'
-  const enc = new TextEncoder()
-  const readable = new ReadableStream({ start(c) { for (let i = 0; i < body.length; i += 9) c.enqueue(enc.encode(body.slice(i, i + 9))); c.close() } })
-  const lines = []
-  const output = await sseToNdjson(readable, s => lines.push(s))
-  assert.deepEqual(lines, ['{"t":"key","s":"1.1"}\n', '{"t":"gist","p":1,"text":"x"}\n'])
-  assert.match(output, /^```/)
 })
 
 // ---- 锚定 ----
@@ -305,17 +288,6 @@ test('额度换算: 字数计费只算正文, token 估算, 成本单位, 每日
   assert.ok(book > 0.5 && book < 2, `book cost ¥${book}`)
   assert.equal(DEVICE_DAILY_CHARS, 100_000)
   assert.equal(DAILY_BUDGET_CNY, 50)
-})
-
-test('relay 工具: 计数日按北京时间, 内存限流窗口', () => {
-  assert.equal(quotaDay(Date.UTC(2026, 9, 4, 16, 30)), '2026-10-05') // UTC 16:30 = 北京 0:30
-  assert.equal(quotaDay(Date.UTC(2026, 9, 4, 15, 30)), '2026-10-04')
-  const now = 1_000_000
-  for (let i = 0; i < 3; i++) assert.equal(rateLimited('test-key', 3, now + i), false)
-  assert.equal(rateLimited('test-key', 3, now + 10), true)
-  assert.equal(rateLimited('test-key', 3, now + 61_000), false)
-  assert.equal(CHAT_MODEL, 'deepseek-ai/DeepSeek-V4-Flash')
-  assert.ok(LEGACY_MODELS.has('glm-4.7-flash'))
 })
 
 // ---- 主题 ----

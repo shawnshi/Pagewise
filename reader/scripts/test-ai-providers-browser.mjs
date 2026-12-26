@@ -59,7 +59,7 @@ export async function checkFocus(configured) {
         try { await page.locator('#ai-provider').waitFor({ timeout: 45000 }) }
         catch (error) { throw new Error(`Settings did not mount: ${JSON.stringify({ errors, external })}`, { cause: error }) }
         const provider = page.locator('#ai-provider'), model = page.locator('#ai-model')
-        assert.deepEqual(await provider.locator('option:not([disabled])').evaluateAll(options => options.map(o => o.value)), ['deepseek', 'openai', 'gemini', 'openrouter'])
+        assert.deepEqual(await provider.locator('option:not([disabled])').evaluateAll(options => options.map(o => o.value)), ['deepseek', 'openai', 'gemini', 'openrouter', 'lan'])
         assert.equal(await provider.inputValue(), '')
         assert.equal(await model.isDisabled(), true)
         assert.equal(await page.locator('.provider-retired').count(), 1)

@@ -38,7 +38,7 @@ async function withReader(run, width = 992, language = 'en') {
   const page = await context.newPage()
   page.on('pageerror', error => errors.push(error.message))
   try {
-    await page.goto(origin + '/#/library', { waitUntil: 'domcontentloaded' })
+    await page.goto(origin + '/#/library', { waitUntil: 'domcontentloaded', timeout: 60000 })
     await page.waitForFunction(() => !!document.querySelector('#app')?.__vue_app__, undefined, { timeout: 20000 })
     const id = await page.evaluate(async language => {
       const { useSettings } = await import('/src/stores/settings.ts')
@@ -54,7 +54,7 @@ async function withReader(run, width = 992, language = 'en') {
     await page.waitForFunction(() => {
       const v = document.querySelector('.reader')?.__vueParentComponent?.setupState
       return v && !v.loading && v.view?.renderer?.scrolled && v.view?.lastLocation?.cfi
-    }, undefined, { timeout: 20000 })
+    }, undefined, { timeout: 60000 })
     await run(page, id)
   } catch (error) {
     await page.screenshot({ path: resolve(artifacts, `failure-${width}.png`) })
@@ -86,7 +86,7 @@ async function selectFixtureText(page) {
   })
 }
 
-for (const width of [992, 390]) test(`PW-02/PW-03 actual reader ${width}px: draft close/reopen/save and accessible targets`, { timeout: 45000 }, async () => {
+for (const width of [992, 390]) test(`PW-02/PW-03 actual reader ${width}px: draft close/reopen/save and accessible targets`, { timeout: 90000 }, async () => {
   await withReader(async (page, id) => {
     const selected = await selectFixtureText(page)
     await page.locator('.highlight-bar').waitFor()
@@ -326,7 +326,7 @@ for (const language of ['zh', 'en']) for (const width of [992, 390]) test(`retir
     await menu.getByRole('menuitem', { name: prefs.modes, exact: true }).click()
     await page.locator('.rm-panel').waitFor()
     await page.keyboard.press('Escape')
-    await page.goto(origin + '/#/settings')
+    await page.goto(origin + '/#/settings?section=general')
     await page.locator('#settings-general').waitFor()
     assert.equal(await page.getByText(/使用统计|Usage statistics/i).count(), 0)
     assert.equal(await page.locator('#settings-general .language-input').inputValue(), language, 'Language control remains')

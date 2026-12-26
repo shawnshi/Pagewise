@@ -10,7 +10,6 @@ import { companionManualFile, readCompanionPreferences, serializeCompanionSettin
 import { DB_NAME, createMemoryCache, cacheKey, sectionKey, feedbackKey } from '../src/services/PagewiseCompanion/cache.ts'
 import { applyCompanionAction, migrateLevel, smartOnFor } from '../src/services/PagewiseCompanion/level.ts'
 import { PROMPT_VERSION } from '../src/services/PagewiseCompanion/prompt.ts'
-import relay from '../relay/src/index.js'
 import zh from '../src/i18n/zh.ts'
 import en from '../src/i18n/en.ts'
 
@@ -52,24 +51,8 @@ test('legacy serialized smart consent and explicit book opt-out keep their meani
   assert.equal(migrateLevel({ readingMode: { wordGuide: { enabled: true } } }).level, 'basic')
 })
 
-test('relay metadata retains the real client handshake field and x-dj header without networking', async t => {
-  t.mock.method(globalThis, 'fetch', () => { throw new Error('External request forbidden') })
-  const response = await relay.fetch(new Request('https://synthetic.invalid/v1/models'), {}, {})
-  assert.equal(response.status, 200)
-  assert.equal(response.headers.get('x-dj-prompt-version'), 'dj3')
-  const body = await response.json()
-  assert.equal(body.dianjingPromptVersion, 'dj3')
-  assert.equal(body.companionPromptVersion, undefined)
-  for (const name of ['x-dj-model', 'x-dj-remaining', 'x-dj-prompt-version']) {
-    assert.ok(response.headers.get('access-control-expose-headers').includes(name))
-  }
-})
-
-test('legacy POST route still reaches the configuration gate, not an invented new endpoint', async t => {
-  t.mock.method(globalThis, 'fetch', () => { throw new Error('External request forbidden') })
-  const response = await relay.fetch(new Request('https://synthetic.invalid/v1/dianjing', { method: 'POST', body: '{}' }), {}, {})
-  assert.equal(response.status, 503)
-  assert.equal((await response.json()).error.code, 'config')
+test('retired relay directory remains absent in Android-only own-key builds', () => {
+  assert.equal(existsSync(file('../relay')), false)
 })
 
 test('actual dictionaries expose Companion names and source actions, not raw missing keys', () => {
@@ -176,6 +159,7 @@ test('both library-root actions immediately persist the legacy-readable settings
     const writes = new Map()
     const timers = []
     const context = vm.createContext({ settings, serializeCompanionSettings, confirm: () => true, t: key => key,
+      hasNativeState: () => false,
       localStorage: { setItem: (key, value) => writes.set(key, value) }, migrating: { value: '' }, toast: () => {},
       location: { reload: () => assert.fail('Do not reload during this test') }, setTimeout: (_fn, delay) => timers.push(delay),
       loadModule: async id => id === '@tauri-apps/plugin-dialog' ? { open: async () => '/synthetic/new' }

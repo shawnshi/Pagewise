@@ -1494,8 +1494,13 @@ internal class NativeSettingsPanel(
                 }
                 "ai" -> {
                     val prov = provider()?.optString("label").orEmpty().ifEmpty { preferences.optString("aiProvider", "—") }
+                    val needsKey = provider()?.optBoolean("needsKey", true) ?: true
                     val hasKey = preferences.optString("aiApiKey").isNotBlank()
-                    if (hasKey) "$prov · ${tr("已配密钥", "Key set")}" else "$prov · ${tr("未设密钥", "No key")}"
+                    when {
+                        !needsKey && !hasKey -> "$prov · ${tr("本地免密", "No key required")}"
+                        hasKey -> "$prov · ${tr("已配密钥", "Key set")}"
+                        else -> "$prov · ${tr("未设密钥", "No key")}"
+                    }
                 }
                 "network" -> {
                     if (preferences.optString("httpProxy").isNotBlank()) tr("已配置代理", "Proxy set") else tr("直连", "Direct")

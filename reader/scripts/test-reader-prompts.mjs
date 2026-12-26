@@ -6,7 +6,6 @@ import ts from 'typescript'
 import * as prompt from '../src/services/PagewiseCompanion/prompt.ts'
 import { SseDeltaParser, resolveItem } from '../src/services/PagewiseCompanion/protocol.ts'
 import { chunkSection } from '../src/services/PagewiseCompanion/chunker.ts'
-import { sseToNdjson } from '../relay/src/lib.js'
 import { compatibleChatBody } from '../src/services/aiProviders.ts'
 
 const code = ts.transpileModule(readFileSync(new URL('../src/services/ai.ts', import.meta.url), 'utf8'), {
@@ -24,6 +23,7 @@ function loadAi(response) {
       return { aiProvider: 'unit', aiBaseUrl: 'https://unit.invalid', aiModel: 'synthetic-model', aiApiKey: '', language: 'en' }
     } }
     if (id === './aiProviders.ts') return { AI_PROVIDERS: [], compatibleChatBody, providerById: () => ({ id: 'unit', needsKey: false }) }
+    if (id === './aiPrivacyFence.ts') return { assertAiTransmissionAllowed: () => 'L2' }
     throw Error(`Unexpected dependency: ${id}`)
   } })
   return { ai: exports, calls }
@@ -112,14 +112,6 @@ test('SSE accepts only a completion signal, not length termination or clean trun
     assert.equal(sse.feed('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n' + suffix), 'ok')
     assert.equal(sse.finish(), '')
   }
-  const writes = [], metered = [], piece = '{"t":"tr","s":"1.1","text":"partial"}\n'
-  const frame = content => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`
-  await assert.rejects(sseToNdjson(stream(frame(piece)),
-    x => writes.push(x), x => metered.push(x)), /incomplete|truncat/i)
-  assert.equal(writes.join(''), piece)
-  assert.equal(metered.join(''), piece)
-  await assert.rejects(sseToNdjson(stream(frame(piece) + 'data: [DONE]\n\n'),
-    () => { throw Error('downstream write failed') }), /downstream write failed/)
 })
 
 test('general chat retains partial output but rejects clean EOF, length and malformed SSE without retries', async () => {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { realpathSync, lstatSync } from 'node:fs'
+import { createServer as createNetServer } from 'node:net'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -56,13 +57,58 @@ function guardedConfig(inlineConfig) {
   const root = inlineConfig.root === undefined ? readerRoot : resolve(inlineConfig.root)
   // Validate before loading a config or allowing any cache mkdir.
   const cacheDir = isolatedCacheDir(inlineConfig.cacheDir, root)
-  return { ...inlineConfig, root, configLoader: 'runner', cacheDir }
+  const server = inlineConfig.server?.port === 0 && inlineConfig.server?.strictPort === undefined
+    ? { ...inlineConfig.server, strictPort: false }
+    : inlineConfig.server
+  return { ...inlineConfig, ...(server !== undefined ? { server } : {}), root, configLoader: 'runner', cacheDir }
+}
+
+async function allocateEphemeralPort(host = '127.0.0.1') {
+  return new Promise((resolvePort, reject) => {
+    const probe = createNetServer()
+    probe.unref()
+    probe.on('error', reject)
+    probe.listen(0, host, () => {
+      const addr = probe.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      probe.close(err => (err ? reject(err) : resolvePort(port)))
+    })
+  })
 }
 
 export async function createServer(inlineConfig = {}) {
-  const config = guardedConfig(inlineConfig)
+  let effectiveConfig = inlineConfig
+  if (inlineConfig.server?.port === 0) {
+    const freePort = await allocateEphemeralPort(inlineConfig.server.host || '127.0.0.1')
+    effectiveConfig = {
+      ...inlineConfig,
+      server: { ...inlineConfig.server, port: freePort, strictPort: false },
+    }
+  }
+  const config = guardedConfig(effectiveConfig)
   const { createServer: viteCreateServer } = await import('vite')
-  return viteCreateServer(config)
+  const server = await viteCreateServer(config)
+  if (config.configFile !== false) {
+    const origListen = server.listen.bind(server)
+    server.listen = async (...args) => {
+      const result = await origListen(...args)
+      const cap = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); t.unref?.() })
+      try {
+        await Promise.race([
+          (async () => {
+            await server.environments?.client?.depsOptimizer?.init?.()
+            await server.transformRequest('/src/main.ts').catch(() => {})
+            await server.waitForRequestsIdle?.()
+          })(),
+          cap(45_000),
+        ])
+      } catch {
+        // Best-effort warmup; individual requests will still resolve normally.
+      }
+      return result
+    }
+  }
+  return server
 }
 
 export async function build(inlineConfig = {}) {

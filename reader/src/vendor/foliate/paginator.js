@@ -2161,8 +2161,11 @@ export class Paginator extends HTMLElement {
             return
         }
         const doc = slot.view?.document
-        if (notify && slot.docReady && doc && !slot.dead)
-            this.dispatchEvent(new CustomEvent('unload', { detail: { index: slot.index, doc } }))
+        if (notify && slot.docReady && doc && !slot.dead) {
+            const detail = { index: slot.index, doc }
+            this.dispatchEvent(new CustomEvent('section-unload', { detail }))
+            this.dispatchEvent(new CustomEvent('unload', { detail }))
+        }
         slot.dead = true
         slot.kill?.()
         slot.view?.destroy()

@@ -45,6 +45,7 @@ export const NATIVE_SETTINGS_FIELDS: readonly NativeSettingField[] = Object.free
   field('aiBaseUrl', 'API 地址', 'API base URL', 'ai', 'string', { maxLength: 4096 }),
   field('aiApiKey', 'API Key', 'API Key', 'ai', 'string', { maxLength: 16384, secret: true }),
   field('aiModel', '模型', 'Model', 'ai', 'string', { maxLength: 1024 }),
+  field('aiPrivacyDefault', 'AI 数据隐私级别', 'AI privacy level', 'ai', 'enum', { options: ['L0', 'L1', 'L2', 'L3'] }),
   field('httpProxy', '网络代理', 'Network proxy', 'network', 'string', { maxLength: 4096, secret: true }),
   field('corsProxy', '跨域代理模板', 'CORS proxy template', 'network', 'string', { maxLength: 4096 }),
 ])
@@ -61,6 +62,8 @@ export function nativeSettingOptionLabel(value: unknown, language: 'zh' | 'en', 
     both: ['页码与百分比', 'Page and percentage'], page: ['页码', 'Page'], percent: ['百分比', 'Percentage'],
     edge: ['在线朗读', 'Online speech'], local: ['本地朗读', 'Local speech'], mupdf: ['MuPDF', 'MuPDF'], pdfium: ['PDFium', 'PDFium'],
     standard: ['标准三区', 'Standard'], left: ['左手单手', 'Left-handed'], right: ['右手单手', 'Right-handed'],
+    L0: ['L0 纯离线', 'L0 Air-gapped'], L1: ['L1 仅元数据与笔记', 'L1 Metadata & notes'],
+    L2: ['L2 按需选区/单页', 'L2 On-demand excerpt'], L3: ['L3 全书受控伴读', 'L3 Full companion'],
   }
   const pair = options[String(value)]
   return pair ? pair[language === 'en' ? 1 : 0] : String(value)
@@ -129,7 +132,7 @@ const defaultProbes: NativeSettingsProbes = {
     const { aiConfigured, chatStream } = await import('./ai.ts')
     if (!aiConfigured()) throw stateError('ai_not_configured')
     let got = ''
-    for await (const delta of chatStream([{ role: 'user', content: '请回复: OK' }], signal)) { got = (got + delta.slice(0, 512)).slice(-512); if (got.trim().length >= 2) break }
+    for await (const delta of chatStream([{ role: 'user', content: '请回复: OK' }], signal, { bypassPrivacyFence: true })) { got = (got + delta.slice(0, 512)).slice(-512); if (got.trim().length >= 2) break }
     if (!got.trim()) throw stateError('ai_empty_reply')
   },
   async proxy(signal) {
@@ -204,7 +207,7 @@ export function createNativeSettingsActions(owner: NativeSettingsOwner,
           } : {}),
         }
       })),
-      providers: AI_PROVIDERS.map(p => ({ id: p.id, label: p.label, models: p.models, docsUrl: p.docsUrl })),
+      providers: AI_PROVIDERS.map(p => ({ id: p.id, label: p.label, models: p.models, docsUrl: p.docsUrl, needsKey: p.needsKey })),
     }),
     settingsPatch: async p => { await barrier(); const next = applyNativeSettingsEdits(client.settings(), p.patches); await owner.commitNativeSettingsEdits(next); return done() },
     selectAiProvider: async p => {

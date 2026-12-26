@@ -7,6 +7,9 @@ mod edge_tts;
 mod export_file;
 mod fonts;
 #[cfg(target_os = "android")]
+mod knowledge_index;
+mod knowledge_index_core;
+#[cfg(target_os = "android")]
 mod monitored_folder;
 #[cfg(target_os = "android")]
 mod native_pages;
@@ -146,6 +149,7 @@ pub fn run() {
 
     let app = builder
         .manage(OpenFilesState::default())
+        .manage(knowledge_index::KnowledgeIndexState::default())
         .invoke_handler(tauri::generate_handler![
             take_open_files,
             read_open_file,
@@ -157,6 +161,11 @@ pub fn run() {
             native_pages::native_state,
             native_pages::native_page,
             native_pages::native_library_command,
+            knowledge_index::knowledge_index_upsert,
+            knowledge_index::knowledge_index_search,
+            knowledge_index::knowledge_index_stats,
+            knowledge_index::knowledge_index_delete_book,
+            knowledge_index::knowledge_index_verify_citations,
             export_file::begin_export,
             export_file::append_export,
             export_file::write_export,

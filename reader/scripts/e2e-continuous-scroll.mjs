@@ -16,8 +16,59 @@
  *  - 横屏 1440×900 强制 flow=scrolled 时同样连续滚动
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { chromium } from 'playwright'
 import { zipSync, strToU8 } from 'fflate'
+
+function makeOkfEpubZip({ id, title: bookTitle, author = 'Scroll Author', fileName, epubBytes }) {
+  const bytes = new Uint8Array(epubBytes)
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  return Buffer.from(zipSync({
+    'index.md': strToU8(`---\nokf_version: "0.1"\n---\n\n# Library\n\n* [${bookTitle}](books/${id}.md)\n`),
+    [`books/${id}.md`]: strToU8([
+      '---',
+      'type: Book',
+      'entity: book',
+      `id: ${id}`,
+      `title: ${JSON.stringify(bookTitle)}`,
+      `authors: [${JSON.stringify(author)}]`,
+      'language: en',
+      'profile: https://pagewise.local/library-okf-profile.md',
+      'file:',
+      `  path: assets/${fileName}`,
+      `  name: ${JSON.stringify(fileName)}`,
+      '  format: epub',
+      '  media_type: application/epub+zip',
+      `  byte_length: ${bytes.byteLength}`,
+      `  sha256: ${sha256}`,
+      'reading_state:',
+      '  added_at: "2026-10-03T00:00:00.000Z"',
+      '---',
+      '',
+      `# ${bookTitle}`,
+      '',
+    ].join('\n')),
+    [`assets/${fileName}`]: [bytes, { level: 0 }],
+  }, { level: 0 }))
+}
+
+async function importAndOpenEpubViaOkf(page, { id, title: bookTitle, fileName, epubBytes }) {
+  await page.goto(`${base}/#/settings?section=data`, { waitUntil: 'load' })
+  await page.locator('input[accept=".okf.zip,.lightread,.zip"]').waitFor({ state: 'attached', timeout: 20_000 })
+  await page.setInputFiles('input[accept=".okf.zip,.lightread,.zip"]', {
+    name: `${id}.okf.zip`,
+    mimeType: 'application/zip',
+    buffer: makeOkfEpubZip({ id, title: bookTitle, fileName, epubBytes }),
+  })
+  await page.locator('.toast.success').waitFor({ timeout: 20_000 })
+  await page.goto(`${base}/#/library`, { waitUntil: 'load' })
+  const card = page.locator('.book-card').filter({ hasText: bookTitle })
+  await card.waitFor({ state: 'visible', timeout: 15_000 })
+  await card.click()
+  const readBtn = page.locator('.book-detail .btn-read')
+  await readBtn.waitFor({ state: 'visible', timeout: 15_000 })
+  await readBtn.click()
+}
 
 const base = process.env.E2E_BASE ?? 'http://localhost:4173'
 const title = 'Continuous Scroll Fixture'
@@ -108,7 +159,7 @@ function instrument() {
   view.addEventListener('load', e => cs.loads.push({ t: performance.now(), index: e.detail.index, phase: cs.phase }))
   r.addEventListener('relocate', e => cs.rrelocs.push({
     t: Math.round(performance.now()), index: e.detail.index, reason: e.detail.reason, f: +(e.detail.fraction ?? 0).toFixed(3), phase: cs.phase }))
-  r.addEventListener('unload', e => cs.unloads.push({ t: performance.now(), index: e.detail.index }))
+  r.addEventListener('section-unload', e => cs.unloads.push({ t: performance.now(), index: e.detail.index }))
   r.addEventListener('section-change', e => cs.changes.push({
     t: performance.now(), index: e.detail.index, previous: e.detail.previous, phase: cs.phase }))
   r.addEventListener('scroll', () => { cs.lastScroll = performance.now() })
@@ -227,7 +278,7 @@ function instrumentDevice() {
     dv.scrolls.push([performance.now(), tops, view.lastLocation?.section?.current, dv.phase])
   })
   view.addEventListener('load', e => dv.loads.push([performance.now(), e.detail.index]))
-  r.addEventListener('unload', e => dv.unloads.push([performance.now(), e.detail.index]))
+  r.addEventListener('section-unload', e => dv.unloads.push([performance.now(), e.detail.index]))
   r.addEventListener('section-change', e => dv.changes.push([performance.now(), e.detail.index]))
   try {
     new PerformanceObserver(list => {
@@ -283,12 +334,12 @@ async function runDevice(browser) {
   page.on('pageerror', e => errors.push(e.stack || e.message))
   const cdp = await context.newCDPSession(page)
   try {
-    await page.goto(`${base}/#/library`, { waitUntil: 'networkidle' })
-    await page.setInputFiles('input[type="file"][multiple]', {
-      name: 'continuous-device.epub', mimeType: 'application/epub+zip', buffer: Buffer.from(deviceEpub) })
-    const card = page.locator('.book-card').filter({ hasText: deviceTitle })
-    await card.waitFor({ state: 'visible', timeout: 15_000 })
-    await card.click()
+    await importAndOpenEpubViaOkf(page, {
+      id: 'continuous-device',
+      title: deviceTitle,
+      fileName: 'continuous-device.epub',
+      epubBytes: deviceEpub,
+    })
     await page.waitForFunction(() => document.querySelector('foliate-view')?.renderer?.getContents?.().length > 0,
       null, { timeout: 15_000 })
     await page.evaluate(() => document.querySelector('foliate-view').renderer.setAttribute('continuous', ''))
@@ -300,7 +351,7 @@ async function runDevice(browser) {
     // fast flings: ~10 moves × 10ms covering 700px, then a random 60–450ms gap (momentum keeps going)
     let seed = 20261007
     const rand = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
-    const flings = Number(process.env.DEVICE_FLINGS ?? 45)
+    const flings = Number(process.env.DEVICE_FLINGS ?? 120)
     for (let i = 0; i < flings; i++) {
       const y0 = 1150
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 480, y: y0, id: 1 }] })
@@ -334,7 +385,7 @@ async function runDevice(browser) {
     await page.evaluate(() => { window.__dv.phase = 'up'; window.__dv.blank = 0 })
     const upFrom = await page.evaluate(() => performance.now())
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 })
-    for (let i = 0; i < flings / 3; i++) {
+    for (let i = 0; i < Math.ceil(flings * 0.85); i++) {
       const y0 = 250
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 480, y: y0, id: 1 }] })
       for (let k = 1; k <= 10; k++) {
@@ -401,7 +452,7 @@ function instrumentStream() {
   })
   setInterval(() => st.loadedSeries.push([performance.now(), r.getContents().length]), 500)
   view.addEventListener('load', e => st.loads.push([performance.now(), e.detail.index]))
-  r.addEventListener('unload', e => st.unloads.push([performance.now(), e.detail.index]))
+  r.addEventListener('section-unload', e => st.unloads.push([performance.now(), e.detail.index]))
 }
 
 /** stalls: gaps ≥ 600ms between scroll events inside [from, to] while not at the book end */
@@ -442,12 +493,12 @@ async function openStream(browser, viewport) {
   const errors = []
   page.on('pageerror', e => errors.push(e.stack || e.message))
   const cdp = await context.newCDPSession(page)
-  await page.goto(`${base}/#/library`, { waitUntil: 'networkidle' })
-  await page.setInputFiles('input[type="file"][multiple]', {
-    name: 'continuous-stream.epub', mimeType: 'application/epub+zip', buffer: Buffer.from(streamEpub) })
-  const card = page.locator('.book-card').filter({ hasText: streamTitle })
-  await card.waitFor({ state: 'visible', timeout: 15_000 })
-  await card.click()
+  await importAndOpenEpubViaOkf(page, {
+    id: 'continuous-stream',
+    title: streamTitle,
+    fileName: 'continuous-stream.epub',
+    epubBytes: streamEpub,
+  })
   await page.waitForFunction(() => document.querySelector('foliate-view')?.renderer?.getContents?.().length > 0,
     null, { timeout: 15_000 })
   await page.evaluate(() => document.querySelector('foliate-view').renderer.setAttribute('continuous', ''))
@@ -464,7 +515,7 @@ async function runStreamFlings(browser) {
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 })
     let seed = 777
     const rand = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
-    const flings = Number(process.env.STREAM_FLINGS ?? 80)
+    const flings = Number(process.env.STREAM_FLINGS ?? 140)
     const from = await page.evaluate(() => performance.now())
     for (let i = 0; i < flings; i++) {
       const y0 = 1000
@@ -533,7 +584,7 @@ async function runAutoScroll(browser) {
 
 const SCENARIO = process.env.SCENARIO ?? 'all' // all | basic | device | stream | auto (comma separated)
 const runs = name => SCENARIO === 'all' || SCENARIO.split(',').includes(name)
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch({ headless: true, ...(process.platform === 'win32' ? { channel: 'msedge' } : {}) })
 try {
 if (runs('basic')) {
   const context = await browser.newContext({
@@ -557,13 +608,28 @@ if (runs('basic')) {
     }
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   }
-  /** wait until the container has not scrolled for `quiet` ms */
+  /** wait until the container has not scrolled for `quiet` ms and visible content is still across two rAFs */
   async function settle(quiet = 300, max = 6000) {
     const t0 = Date.now()
     await sleep(50)
     while (Date.now() - t0 < max) {
       const idle = await page.evaluate(() => performance.now() - window.__cs.lastScroll)
-      if (idle >= quiet) return
+      if (idle >= quiet) {
+        const still = await page.evaluate(q => new Promise(resolve => {
+          const r = document.querySelector('foliate-view')?.renderer
+          const frame = r?.getContents?.()?.find(c => {
+            const el = c.doc?.defaultView?.frameElement
+            return el && getComputedStyle(el).visibility !== 'hidden'
+          })?.doc?.defaultView?.frameElement
+          if (!frame) return resolve(true)
+          const top1 = frame.getBoundingClientRect().top
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            const moved = Math.abs(frame.getBoundingClientRect().top - top1)
+            resolve(moved < 0.5 && performance.now() - window.__cs.lastScroll >= q)
+          }))
+        }), quiet)
+        if (still) return
+      }
       await sleep(Math.max(30, quiet - idle))
     }
   }
@@ -573,12 +639,12 @@ if (runs('basic')) {
   const results = {}
 
   try {
-    await page.goto(`${base}/#/library`, { waitUntil: 'networkidle' })
-    await page.setInputFiles('input[type="file"][multiple]', {
-      name: 'continuous-scroll.epub', mimeType: 'application/epub+zip', buffer: Buffer.from(epub) })
-    const card = page.locator('.book-card').filter({ hasText: title })
-    await card.waitFor({ state: 'visible', timeout: 15_000 })
-    await card.click()
+    await importAndOpenEpubViaOkf(page, {
+      id: 'continuous-scroll',
+      title,
+      fileName: 'continuous-scroll.epub',
+      epubBytes: epub,
+    })
     await page.waitForFunction(() => document.querySelector('foliate-view')?.renderer?.getContents?.()
       .some(({ doc }) => doc?.body?.textContent?.includes('[c')), null, { timeout: 15_000 })
     await sleep(800)
@@ -601,8 +667,8 @@ if (runs('basic')) {
     await setPhase('down')
     const startIndex = await current()
     let swipes = 0
-    while (swipes < 60) {
-      await swipe(-560)
+    while (swipes < 120) {
+      await swipe(-720)
       swipes++
       await settle(200)
       const idx = await current()
@@ -672,12 +738,12 @@ if (runs('basic')) {
     const upStart = await current()
     const probes = []
     let upSwipes = 0
-    while (upSwipes < 30) {
+    while (upSwipes < 80) {
       await swipe(420)
       upSwipes++
       // probe the text right after the fling stops (before the renderer's true idle — ≥400ms
       // without scrolling — lets it insert / unload sections above) and again after it
-      await settle(100, 6000)
+      await settle(150, 6000)
       const shown = () => page.evaluate(() => document.querySelector('foliate-view').renderer.getContents()
         .filter(c => getComputedStyle(c.doc.defaultView.frameElement).visibility !== 'hidden').map(c => c.index).sort((a, b) => a - b))
       const slotsBefore = await shown()

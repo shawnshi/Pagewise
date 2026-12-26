@@ -62,6 +62,18 @@ export const AI_PROVIDERS: AiProviderPreset[] = [
     ],
     docsUrl: 'https://openrouter.ai/docs/guides/overview/models',
   },
+  {
+    id: 'lan',
+    label: '局域网本地 (Ollama / vLLM)',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen3:8b',
+    needsKey: false,
+    models: [
+      { id: 'qwen3:8b', label: 'Qwen 3 8B (Ollama)' },
+      { id: 'gemma4:12b', label: 'Gemma 4 12B' },
+      { id: 'deepseek-r1:8b', label: 'DeepSeek R1 8B' },
+    ],
+  },
 ]
 
 /** Old profiles remain inert archives; they are not selectable or eligible for requests. */

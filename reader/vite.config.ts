@@ -65,8 +65,10 @@ export default defineConfig({
     format: 'es',
   },
   // 开发模式不预构建 foliate-js: 预构建产物里 view.js 的 ./paginator.js 不经过上面的 fork 重定向
+  // 限制entries为index.html并排除mupdf，避免Vite 8扫描gen/android或重复预构建10.4MB wasm
   optimizeDeps: {
-    exclude: ['foliate-js'],
+    entries: ['index.html'],
+    exclude: ['foliate-js', 'mupdf'],
   },
   // Tauri 开发时使用固定端口
   server: {

@@ -7,8 +7,9 @@ import { AI_PROVIDERS, isSelectableAiProvider, normalizeAiProfiles, providerById
 const source = path => readFileSync(new URL('../src/' + path, import.meta.url), 'utf8')
 
 test('only own-key services are selectable; retired trial profiles remain archived, not runnable', () => {
-  assert.deepEqual(AI_PROVIDERS.map(p => p.id), ['deepseek', 'openai', 'gemini', 'openrouter'])
-  assert.ok(AI_PROVIDERS.every(p => p.needsKey))
+  assert.deepEqual(AI_PROVIDERS.map(p => p.id), ['deepseek', 'openai', 'gemini', 'openrouter', 'lan'])
+  assert.ok(AI_PROVIDERS.filter(p => p.id !== 'lan').every(p => p.needsKey))
+  assert.equal(providerById('lan').needsKey, false)
   assert.equal(isSelectableAiProvider('trial'), false)
   assert.throws(() => providerById('trial'), /unknown provider/)
   const profile = { baseUrl: 'https://synthetic.invalid/private', apiKey: 'synthetic-retained-key', model: 'saved-custom-model' }

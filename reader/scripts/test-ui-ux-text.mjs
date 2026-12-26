@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test, after } from 'node:test'
-import { createServer } from 'vite'
+import { createServer } from './vite-isolated.mjs'
 import { fileURLToPath } from 'node:url'
 import { unzipSync, strFromU8 } from 'fflate'
 import { isReaderInteractive } from '../src/services/readerSession.ts'

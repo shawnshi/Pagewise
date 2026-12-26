@@ -34,6 +34,27 @@ const INK_STROKES_PATH = 'ink-strokes.json'
 const INK_STROKES_FORMAT = 'org.pagewise.ink-strokes'
 export const LIBRARY_ARCHIVE_EXTENSION = '.okf.zip'
 export const OKF_VERSION = '0.1'
+
+/**
+ * Strips credentials before any settings snapshot is exported into a portable backup archive.
+ */
+export function stripSensitiveSettingsForBackup<T>(raw: T): T {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const copy = structuredClone(raw) as Record<string, unknown>
+  if ('aiApiKey' in copy) copy.aiApiKey = ''
+  if ('httpProxy' in copy) copy.httpProxy = ''
+  if (copy.aiProfiles && typeof copy.aiProfiles === 'object' && !Array.isArray(copy.aiProfiles)) {
+    const profiles = copy.aiProfiles as Record<string, unknown>
+    for (const [id, value] of Object.entries(profiles)) {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const profile = { ...(value as Record<string, unknown>) }
+        if ('apiKey' in profile) profile.apiKey = ''
+        profiles[id] = profile
+      }
+    }
+  }
+  return copy as T
+}
 export const LIBRARY_OKF_PROFILE =
   'https://github.com/yzfly/LightRead/blob/main/docs/library-okf-profile.md#profile-version-10'
 

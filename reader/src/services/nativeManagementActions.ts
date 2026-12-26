@@ -85,7 +85,7 @@ const errorCodes = new Set(['busy', 'permission_denied', 'invalid_reference', 'r
   'invalid_receipt', 'unavailable', 'not_found', 'cancelled', 'interrupted', 'native_state_required',
   'settings_recovery_required', 'unconfigured', 'insufficient-material', 'invalid-output', 'network', 'conflict',
   'invalid_payload', 'session_expired', 'session_capacity', 'confirmation_required', 'locked_change_confirmation_required',
-  'revision_mismatch', 'source_changed', 'payload_too_large', 'invalid_read', 'restore_selection_required'])
+  'revision_mismatch', 'source_changed', 'payload_too_large', 'invalid_read', 'restore_selection_required', 'privacy_fence_blocked'])
 function safeCode(error: unknown): string {
   if (error instanceof Error && error.message === 'Book classification conflict') return 'conflict'
   if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && errorCodes.has(error.code)) return error.code
@@ -399,6 +399,145 @@ export function createNativeManagementActions(injected: Partial<NativeManagement
       const { discardNoteDraft } = await import('./noteDrafts.ts')
       const result = discardNoteDraft(ctx, deps.draftEnv)
       return { ok: result.success, code: result.success ? 'draft_discarded' : 'draft_discard_failed' }
+    }, false),
+    readingManagerCatchUp: wrap('readingManagerCatchUp', async p => {
+      const bookId = text(p, 'bookId')
+      const store = await deps.storage()
+      const target = await store.getBook(bookId)
+      if (!target) throw fail('not_found')
+      const anns = await store.listAnnotations(bookId)
+      const rm = await import('./readingManagerAi.ts')
+      const { aiConfigured } = await import('./ai.ts')
+      const { useSettings } = await import('../stores/settings')
+      const { canTransmitAiScope, effectiveBookPrivacyLevel } = await import('./aiPrivacyFence.ts')
+      const settings = useSettings()
+      const allowAi = aiConfigured() && canTransmitAiScope(effectiveBookPrivacyLevel(settings, bookId), 'metadata_notes')
+      if (allowAi) {
+        const res = await rm.generateReadingCatchupWithAi({ book: target, annotations: anns })
+        return { ok: true, mode: 'ai', ...res }
+      }
+      const recentNotes = anns.slice(0, 3).map(a => (a.note || a.text || '').replace(/\s+/g, ' ').slice(0, 100)).filter(Boolean)
+      const progressPct = Math.round((target.progress ?? 0) * 100)
+      return {
+        ok: true,
+        mode: 'local',
+        whereYouLeftOff: `当前进度 ${progressPct}%（共 ${anns.length} 条批注）。${recentNotes.length ? `最近批注：${recentNotes.join('；')}` : '暂无近期批注。'}`,
+        nextStepSuggestion: '可直接继续阅读并记录核心疑问。',
+      }
+    }, false),
+    readingManagerSynthesis: wrap('readingManagerSynthesis', async p => {
+      const bookId = text(p, 'bookId')
+      const store = await deps.storage()
+      const target = await store.getBook(bookId)
+      if (!target) throw fail('not_found')
+      const anns = await store.listAnnotations(bookId)
+      const [rm, artifacts] = await Promise.all([
+        import('./readingManagerAi.ts'),
+        import('./aiArtifacts.ts'),
+      ])
+      const result = await rm.synthesizeBookAnnotationsWithAi({ book: target, annotations: anns })
+      const markdown = rm.buildLocalAnnotationMarkdown(target, anns, result)
+      await artifacts.saveAiArtifact({
+        id: `syn-${bookId}-${deps.now()}`,
+        bookId,
+        kind: 'synthesis',
+        title: `${target.title} · 批注综述`,
+        bodyMarkdown: markdown,
+        citationsJson: JSON.stringify(result.themes.flatMap(t => t.annotationIds)),
+        updatedAt: deps.now(),
+      })
+      return { ok: true, ...result, markdown }
+    }, false),
+    academicExportBook: wrap('academicExportBook', async p => {
+      const bookId = text(p, 'bookId')
+      const format = typeof p.format === 'string' ? p.format : 'obsidian'
+      if (!['obsidian', 'obsidian_bundle', 'bibtex', 'csl', 'anki'].includes(format)) throw fail('invalid_payload')
+      const store = await deps.storage()
+      const target = await store.getBook(bookId)
+      if (!target) throw fail('not_found')
+      const anns = await store.listAnnotations(bookId)
+      const academic = await import('./academicExport.ts')
+      let res: 'saved' | 'cancelled'
+      if (format === 'bibtex') {
+        res = await academic.exportBibTeXFile(target)
+      } else if (format === 'csl') {
+        res = await academic.exportCslJsonFile(target)
+      } else if (format === 'anki') {
+        res = await academic.exportAnkiDeck(target, anns)
+      } else if (format === 'obsidian_bundle') {
+        const { listAiArtifacts } = await import('./aiArtifacts.ts')
+        const artifacts = await listAiArtifacts(bookId)
+        res = await academic.exportObsidianKnowledgeBundle(target, anns, artifacts, [])
+      } else {
+        res = await academic.exportObsidianNote(target, anns)
+      }
+      return { ok: res !== 'cancelled', cancelled: res === 'cancelled', format }
+    }, false),
+    crossBookDialecticalMatrix: wrap('crossBookDialecticalMatrix', async p => {
+      const topic = text(p, 'topic')
+      const store = await deps.storage()
+      const books = await store.listBooks()
+      const { useSettings } = await import('../stores/settings')
+      const { effectiveBookPrivacyLevel } = await import('./aiPrivacyFence.ts')
+      const { buildCrossBookDialecticalMatrix } = await import('./crossBookDialectics.ts')
+      const settings = useSettings()
+      const annotationsByBook = new Map<string, Awaited<ReturnType<Storage['listAnnotations']>>>()
+      for (const b of books.slice(0, 24)) {
+        try {
+          annotationsByBook.set(b.id, await store.listAnnotations(b.id))
+        } catch {
+          // Skip books whose annotations fail to load
+        }
+      }
+      const matrix = await buildCrossBookDialecticalMatrix({
+        topic,
+        books,
+        annotationsByBook,
+        privacyLevelForBook: id => effectiveBookPrivacyLevel(settings, id),
+      })
+      return { ...matrix }
+    }, false),
+    audioBriefingGenerate: wrap('audioBriefingGenerate', async p => {
+      const bookId = text(p, 'bookId')
+      const mode = p.mode === 'weekly_digest' ? 'weekly_digest' : 'chapter'
+      const play = p.play === true
+      const store = await deps.storage()
+      const target = await store.getBook(bookId)
+      if (!target) throw fail('not_found')
+      const anns = await store.listAnnotations(bookId)
+      const [{ useSettings }, { canTransmitAiScope, effectiveBookPrivacyLevel }, { knowledgeIndex }, briefing] = await Promise.all([
+        import('../stores/settings'),
+        import('./aiPrivacyFence.ts'),
+        import('./knowledgeIndex.ts'),
+        import('./audioBriefing.ts'),
+      ])
+      const settings = useSettings()
+      const allowAi = canTransmitAiScope(effectiveBookPrivacyLevel(settings, bookId), 'metadata_notes')
+      let sourceChunks: Array<{ text: string; chapter?: string; locator?: string }> = []
+      try {
+        const hits = await knowledgeIndex.search({ query: target.title, bookId, limit: 8 })
+        sourceChunks = hits.map(h => ({ text: h.snippet, chapter: h.chapter, locator: h.locator }))
+      } catch {
+        // Fallback to annotations only
+      }
+      const script = await briefing.generateAudioBriefingScript({
+        title: target.title,
+        sourceChunks,
+        annotations: anns,
+        mode,
+        language: settings.language === 'en' ? 'en' : 'zh',
+        allowAi,
+      })
+      let playing = false
+      if (play) {
+        try {
+          void briefing.playAudioBriefingWithNativeSpeech(script).catch(() => {})
+          playing = true
+        } catch {
+          playing = false
+        }
+      }
+      return { ok: true, ...script, playing }
     }, false),
   }
 }

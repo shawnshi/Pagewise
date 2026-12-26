@@ -3,6 +3,14 @@ import { AUTO_SPEED_LEVELS, AUTO_SPEED_STEPS, speedPosition, secondsAtPosition }
 import LevelSlider from '../components/LevelSlider.vue'
 import AppIcon from '../components/AppIcon.vue'
 import PdfReadingAssistant from '../components/PdfReadingAssistant.vue'
+import PdfCitationPeek from '../components/PdfCitationPeek.vue'
+import EditorialMarginColumn from '../components/EditorialMarginColumn.vue'
+import { usePdfCitationPeek } from '../composables/usePdfCitationPeek'
+import { useEpdLifecycleCoordinator } from '../composables/useEpdLifecycleCoordinator'
+import { chunkTextBlocks, knowledgeIndex } from '../services/knowledgeIndex'
+import { cropPdfRegionToGrayscalePng } from '../services/pdfVisionCrop'
+import { semanticGesturePrompt, type SemanticGestureResult } from '../services/semanticInk'
+import { saveAiArtifact } from '../services/aiArtifacts'
 import { buildPdfAssistantMessages, PDF_AI_CONTEXT_LIMIT } from '../services/pdfReadingAssistant'
 import { TTS_RATE_MAX, TTS_RATE_MIN, TTS_RATE_STOPS, rateText } from '../services/ttsRate'
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -73,7 +81,6 @@ async function ensureKokoroCatalog() {
   DEFAULT_KOKORO_SID.value = mod.DEFAULT_KOKORO_SID
   kokoroLabelFn = mod.kokoroVoiceLabel
 }
-watch(() => settings.ttsEngine, engine => { if (engine === 'local') void ensureKokoroCatalog() }, { immediate: true })
 import {
   dispatchPdfReaderShortcut,
   getPdfShortcutHelpRows,
@@ -100,6 +107,7 @@ const route = useRoute()
 const router = useRouter()
 const library = useLibrary()
 const settings = useSettings()
+watch(() => settings.ttsEngine, engine => { if (engine === 'local') void ensureKokoroCatalog() }, { immediate: true })
 const bookId = String(route.params.id)
 
 const meta = ref<BookMeta>()
@@ -793,7 +801,21 @@ async function setPagedFit(fit: 'fitH' | 'fitW') {
 
 // 渲染器链接缓存 (换书/卸载清空)
 const pageLinksCache = new Map<number, PdmLink[]>()
-/** MuPDF Worker 链接层: 内链跳转 + 外链系统浏览器 */
+const pdfEpdLifecycle = useEpdLifecycleCoordinator(() => einkRuntime.value)
+const pdfCitationPeek = usePdfCitationPeek(async page => {
+  try { return await pageTextFor(page) } catch { return '' }
+})
+function jumpFromCitationPeek(page: number, y: number) {
+  pdfCitationPeek.closePeek()
+  pdfEpdLifecycle.afterOverlayClose('regal')
+  pushBack()
+  gotoPage(page, false, y)
+}
+function closeCitationPeek() {
+  pdfCitationPeek.closePeek()
+  pdfEpdLifecycle.afterOverlayClose('regal')
+}
+/** MuPDF Worker 链接层: 内链速览卡片 + 外链系统浏览器 */
 async function renderPdmLinks(holder: HTMLElement, num: number) {
   const host = holder.querySelector<HTMLElement>('.p-links')
   if (!host || !pdfDocOpen || !rasterClient) return
@@ -825,9 +847,9 @@ async function renderPdmLinks(holder: HTMLElement, num: number) {
     } else if (ln.destPage != null) {
       el.addEventListener('click', e => {
         e.preventDefault()
-        pushBack()
         const targetScale = displaySizeOf(ln.destPage! + 1).sy
-        gotoPage(ln.destPage! + 1, false, Math.max(0, (ln.destY ?? 0) * targetScale - 60))
+        const targetY = Math.max(0, (ln.destY ?? 0) * targetScale - 60)
+        void pdfCitationPeek.openPeek(ln.destPage! + 1, targetY, `第 ${ln.destPage! + 1} 页`)
       })
     }
     host.append(el)
@@ -2776,6 +2798,7 @@ function closePdfAssistant() {
 }
 
 async function openPdfAssistant() {
+  if (pdfCitationPeek.activePeek.value) { closeCitationPeek(); return }
   if (pdfAiOpen.value) { closePdfAssistant(); return }
   if (loading.value || error.value || !pageCount.value) return
   if (activeAnnotation.value) { toast(t('reader.pdfFinishNote'), 'info'); return }
@@ -3212,9 +3235,86 @@ async function openOriginalPage(page: number) {
 /* ================= 读书功能集 (藏书 PDF): 听书 / 自动翻页 ================= */
 
 /** 页文本 (听书 / AI 上下文) */
+const indexedPdfPages = new Set<number>()
+const pdfMarginOpen = ref(false)
+const pdfVisionImageUrl = ref('')
+const pdfVisionPrompt = ref('')
+const pdfVisionLabel = ref('')
+
+function clearPdfVision() {
+  pdfVisionImageUrl.value = ''
+  pdfVisionPrompt.value = ''
+  pdfVisionLabel.value = ''
+}
+
+function togglePdfMarginColumn() {
+  pdfMarginOpen.value = !pdfMarginOpen.value
+  if (pdfMarginOpen.value && pdfAiOpen.value) closePdfAssistant()
+}
+
+async function handlePdfSemanticGesture(payload: { gesture: SemanticGestureResult }, page: number) {
+  const { gesture } = payload
+  if (gesture.kind === 'none') return
+  const lang = settings.language === 'en' ? 'en' : 'zh'
+  const pageText = await pageTextFor(page).catch(() => '')
+  if (gesture.kind === 'margin_bracket') {
+    const excerpt = pageText.replace(/\s+/g, ' ').trim().slice(0, 360)
+    await saveAiArtifact({
+      id: `brk-${bookId}-${page}-${Date.now()}`,
+      bookId,
+      kind: 'card',
+      title: `${meta.value?.title || bookId} · P${page} 摘录`,
+      bodyMarkdown: excerpt || `P${page} 括号标出区域`,
+      citationsJson: JSON.stringify([{ ref: `P${page}`, label: `P${page}`, locator: `P${page}` }]),
+      updatedAt: Date.now(),
+    })
+    if (excerpt) {
+      const chunks = chunkTextBlocks({ bookId, format: 'pdf', pageNumber: page, chapter: `P${page}`, locatorBase: `P${page}`, text: excerpt })
+      if (chunks.length) void knowledgeIndex.upsert(chunks)
+    }
+    toast(lang === 'en' ? `Captured P${page} excerpt` : `已静默摘录第 ${page} 页论点`, 'info')
+    return
+  }
+  pdfMarginOpen.value = false
+  if (gesture.kind === 'lasso' && rasterClient) {
+    try {
+      const dims = dimensionsOf(page)
+      const imgUrl = await cropPdfRegionToGrayscalePng({
+        rasterClient,
+        page,
+        pageDims: dims,
+        normBox: gesture.normBox,
+        revision: rasterRevision,
+      })
+      pdfVisionImageUrl.value = imgUrl
+      pdfVisionLabel.value = lang === 'en' ? `Circled region · P${page}` : `圈选区域 · 第 ${page} 页`
+    } catch {
+      pdfVisionImageUrl.value = ''
+    }
+  } else {
+    pdfVisionImageUrl.value = ''
+  }
+  pdfVisionPrompt.value = semanticGesturePrompt(gesture.kind, pageText.slice(0, 400), lang)
+  await openPdfAssistant()
+}
 async function pageTextFor(n: number): Promise<string> {
   const model = await ensurePageTextModel(n)
-  return model ? modelToPlainText(model) : ''
+  const plain = model ? modelToPlainText(model) : ''
+  if (plain && !indexedPdfPages.has(n)) {
+    indexedPdfPages.add(n)
+    setTimeout(() => {
+      const chunks = chunkTextBlocks({
+        bookId,
+        format: 'pdf',
+        pageNumber: n,
+        chapter: `P${n}`,
+        locatorBase: `P${n}`,
+        text: plain,
+      })
+      if (chunks.length) void knowledgeIndex.upsert(chunks)
+    }, 0)
+  }
+  return plain
 }
 
 /* ---- 自动阅读：翻页模式按页前进，滚动模式连续下移 ---- */
@@ -3796,6 +3896,7 @@ async function readerBack() {
     closeSelTr()
     return
   }
+  if (pdfCitationPeek.activePeek.value) { closeCitationPeek(); return }
   if (pdfAiOpen.value) { closePdfAssistant(); return }
   if (pdfSearchOpen.value) { closePdfSearch(); return }
   if (drawerOpen.value || moreMenu.value || propertiesOpen.value || zoomMenu.value
@@ -4359,6 +4460,17 @@ onBeforeUnmount(() => {
             <AppIcon name="ai" :size="28" aria-hidden="true" /><span>{{ t('ai.title') }}</span>
           </button>
           <button
+            v-if="widePdfViewport"
+            type="button"
+            class="icon-btn"
+            :class="{ 'icon-active': pdfMarginOpen }"
+            :aria-pressed="pdfMarginOpen"
+            data-testid="pdf-margin-toggle"
+            @click="togglePdfMarginColumn"
+          >
+            <span>{{ settings.language === 'en' ? 'Margin' : '眉批' }}</span>
+          </button>
+          <button
             class="icon-btn pdf-action-btn"
             :class="{ 'icon-active': ttsState !== 'stopped' || ttsPanel }"
             :title="ttsState !== 'stopped' ? t('tts.readingNow') : t('tts.title')"
@@ -4892,6 +5004,7 @@ onBeforeUnmount(() => {
                 v-model:enabled="scribbleEnabled"
                 :active="n === currentPage"
                 :modal-open="pdfModalOrPopoverOpen"
+                @semantic-gesture="ev => handlePdfSemanticGesture(ev, n)"
               />
             </div>
             </div>
@@ -4954,6 +5067,7 @@ onBeforeUnmount(() => {
                 v-model:enabled="scribbleEnabled"
                 :active="n === currentPage"
                 :modal-open="pdfModalOrPopoverOpen"
+                @semantic-gesture="ev => handlePdfSemanticGesture(ev, n)"
               />
             </div>
           </div>
@@ -5110,18 +5224,37 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <aside v-if="meta && !loading && !error && pdfMarginOpen && !pdfAiOpen && widePdfViewport" class="pdf-ai-dock">
+        <EditorialMarginColumn
+          :book-id="bookId"
+          :book-title="meta.title"
+          :page-key="`pdf-page-${currentPage}`"
+          :page-number="currentPage"
+          :annotations="annotations"
+          :language="settings.language === 'en' ? 'en' : 'zh'"
+          @close="pdfMarginOpen = false"
+          @jump="cfi => { const loc = decodeLoc(cfi); if (loc) { pushBack(); gotoPage(loc.page, false, 0) } }"
+        />
+      </aside>
       <aside v-if="meta && !loading && !error && pdfAiOpen && widePdfViewport" class="pdf-ai-dock">
         <PdfReadingAssistant
           :open="pdfAiOpen"
           docked
+          :book-id="bookId"
+          :book-category="meta.classification?.category?.value || meta.tags?.[0] || ''"
           :book-title="meta.title"
           :book-author="meta.author"
           :page-number="pdfAiPage"
           :source-text="pdfAiText"
           :source-loading="pdfAiSourceBusy"
           :source-error="pdfAiSourceError"
+          :vision-image-url="pdfVisionImageUrl"
+          :vision-prompt="pdfVisionPrompt"
+          :vision-label="pdfVisionLabel"
+          @clear-vision="clearPdfVision"
           @close="closePdfAssistant"
           @save-note="savePdfAiReplyToNote"
+          @jump-page="p => { pushBack(); gotoPage(p, false, 0) }"
         />
       </aside>
     </div>
@@ -5386,7 +5519,30 @@ onBeforeUnmount(() => {
         <button class="icon-btn" :title="t('common.stop')" @click="autoPanel = false; stopAutoRead()" :aria-label="t('common.stop')"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M6.3 6.3a1 1 0 0 1 1.4 0L12 10.58l4.3-4.3a1 1 0 1 1 1.4 1.42L13.42 12l4.3 4.3a1 1 0 0 1-1.42 1.4L12 13.42l-4.3 4.3a1 1 0 0 1-1.4-1.42L10.58 12l-4.3-4.3a1 1 0 0 1 0-1.4z"/></svg></button>
       </section>
     </Transition>
-    <PdfReadingAssistant v-if="meta && !loading && !error && !widePdfViewport" :open="pdfAiOpen" :book-title="meta.title" :book-author="meta.author" :page-number="pdfAiPage" :source-text="pdfAiText" :source-loading="pdfAiSourceBusy" :source-error="pdfAiSourceError" @close="closePdfAssistant" @save-note="savePdfAiReplyToNote" />
+    <PdfCitationPeek
+      :peek="pdfCitationPeek.activePeek.value"
+      @jump="jumpFromCitationPeek"
+      @close="closeCitationPeek"
+    />
+    <PdfReadingAssistant
+      v-if="meta && !loading && !error && !widePdfViewport"
+      :open="pdfAiOpen"
+      :book-id="bookId"
+      :book-category="meta.classification?.category?.value || meta.tags?.[0] || ''"
+      :book-title="meta.title"
+      :book-author="meta.author"
+      :page-number="pdfAiPage"
+      :source-text="pdfAiText"
+      :source-loading="pdfAiSourceBusy"
+      :source-error="pdfAiSourceError"
+      :vision-image-url="pdfVisionImageUrl"
+      :vision-prompt="pdfVisionPrompt"
+      :vision-label="pdfVisionLabel"
+      @clear-vision="clearPdfVision"
+      @close="closePdfAssistant"
+      @save-note="savePdfAiReplyToNote"
+      @jump-page="p => { pushBack(); gotoPage(p, false, 0) }"
+    />
   </div>
 </template>
 

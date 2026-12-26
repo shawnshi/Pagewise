@@ -62,6 +62,7 @@ import { toast } from '../services/toast'
 import { aiConfigured, type ReaderAssistantContext } from '../services/ai'
 import { PagewiseCompanion, type CardTarget, type CompanionPosition, type CompanionStatus } from '../services/PagewiseCompanion/engine'
 import { streamPagewiseCompanion, type CompanionChannel } from '../services/PagewiseCompanion/client'
+import { canTransmitAiScope, effectiveBookPrivacyLevel } from '../services/aiPrivacyFence.ts'
 import { companionColors } from '../services/PagewiseCompanion/theme'
 import { selectKeys, selectTerms, type Density, type KeyItem, type TermItem } from '../services/PagewiseCompanion/protocol'
 import type { ChunkRecord } from '../services/PagewiseCompanion/cache'
@@ -165,6 +166,15 @@ export function usePagewiseCompanion(opts: UsePagewiseCompanionOptions) {
   const channel = (): CompanionChannel | null => {
     // Retired builtin consent does not authorize switching documents to a user's paid service.
     if (prefs.value.channel === 'builtin' || !aiConfigured()) return null
+    const privacyLevel = effectiveBookPrivacyLevel(settings, opts.bookId)
+    if (!canTransmitAiScope(privacyLevel, 'proactive')) return null
+    return { kind: 'own', baseUrl: settings.aiBaseUrl, apiKey: settings.aiApiKey, model: settings.aiModel }
+  }
+
+  const excerptChannel = (): CompanionChannel | null => {
+    if (prefs.value.channel === 'builtin' || !aiConfigured()) return null
+    const privacyLevel = effectiveBookPrivacyLevel(settings, opts.bookId)
+    if (!canTransmitAiScope(privacyLevel, 'excerpt')) return null
     return { kind: 'own', baseUrl: settings.aiBaseUrl, apiKey: settings.aiApiKey, model: settings.aiModel }
   }
 
@@ -315,6 +325,8 @@ export function usePagewiseCompanion(opts: UsePagewiseCompanionOptions) {
     }
     consentOpen.value = false
     apply({ kind: 'consent', scope })
+    if (scope === 'book') settings.setBookAiPrivacy?.(opts.bookId, 'L3')
+    else if (settings.aiPrivacyDefault !== undefined) settings.aiPrivacyDefault = 'L3'
   }
 
   function cancelConsent() { consentOpen.value = false }
@@ -409,8 +421,14 @@ export function usePagewiseCompanion(opts: UsePagewiseCompanionOptions) {
     const c = card.value
     if (disposed || !active.value || view()?.isFixedLayout || !c || c.translating || translationRequest) return
     if (c.translation && !c.translateError) return
-    const ch = channel()
-    if (!ch) return
+    const ch = excerptChannel()
+    if (!ch) {
+      const privacyLevel = effectiveBookPrivacyLevel(settings, opts.bookId)
+      if (!canTransmitAiScope(privacyLevel, 'excerpt')) {
+        toast(settings.language === 'en' ? `Blocked by privacy fence (${privacyLevel})` : `受本书隐私围栏保护 (${privacyLevel})，已阻止外发`, 'info')
+      }
+      return
+    }
     const s = engine.sections.get(c.target.section)
     const pos = c.target.item
     const sentence = s?.model.sentenceTexts(pos.block)[pos.sentence] ?? c.target.text
@@ -431,7 +449,7 @@ export function usePagewiseCompanion(opts: UsePagewiseCompanionOptions) {
       const bookLang = s?.model.lang || meta.language || ''
       const target: 'zh' | 'en' = lang === 'zh' && /^zh/i.test(bookLang) ? 'en' : lang
       const agg = new EinkStreamAggregator({
-        einkEnabled: !!settings.readingMode.eink.enabled,
+        einkEnabled: !!settings.readingMode?.eink?.enabled,
         maxBatchChars: 36,
         minSentenceChars: 18,
         maxWaitMs: 650,

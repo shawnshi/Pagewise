@@ -3,6 +3,7 @@ import { watch } from 'vue'
 import { getNativeState, hasNativeState, jsonClone, jsonObject, rebaseSettings, settingsDiff, stateError, type JsonObject, type SettingsPatch } from '../services/nativeState.ts'
 import { profileDefaults, defaultTypographyProfile, normalizeTypographyCalibration, calibrationStatus as getCalibrationStatus, type TypographyProfile, type TypographyCalibration } from '../services/readerTypographyProfiles.ts'
 import { isSelectableAiProvider, normalizeAiProfiles, providerById, type AiProviderProfile } from '../services/aiProviders.ts'
+import { DEFAULT_BOOK_AI_PRIVACY, normalizePerBookPrivacyMap, normalizePrivacyLevel, type BookAiPrivacyLevel } from '../services/aiPrivacyFence.ts'
 import type { TypographyApplyPayload } from '../services/readerTypography.ts'
 import { DIM_MAX } from '../services/readingModes/eyeCare.ts'
 import { isTauri } from '../storage/types.ts'
@@ -457,6 +458,9 @@ export interface SettingsState {
   aiModel: string
   /** 每个服务商独立保存; 当前表单字段仍是活动配置的唯一来源。 */
   aiProfiles: Record<string, AiProviderProfile>
+  /** 按书四级 AI 数据出境隐私围栏（L0 纯离线 / L1 元数据与笔记 / L2 按需选区 / L3 全书伴读） */
+  aiPrivacyDefault: BookAiPrivacyLevel
+  aiPrivacyPerBook: Record<string, BookAiPrivacyLevel>
   /** 阅读记录: 每日阅读目标 (分钟), 0 表示不设目标 */
   dailyGoalMinutes: number
   /** 伴读 */
@@ -512,6 +516,8 @@ const defaults: SettingsState = {
   aiApiKey: '',
   aiModel: providerById('deepseek').defaultModel,
   aiProfiles: {},
+  aiPrivacyDefault: DEFAULT_BOOK_AI_PRIVACY,
+  aiPrivacyPerBook: {},
   dailyGoalMinutes: 30,
   pagewiseCompanion: {
     level: 'basic',
@@ -708,6 +714,8 @@ export function normalizeLegacySettings(raw: string | null, strict = true): Sett
       ...structuredClone(defaults),
       ...saved,
       aiProfiles: normalizeAiProfiles(saved.aiProfiles),
+      aiPrivacyDefault: normalizePrivacyLevel(saved.aiPrivacyDefault, DEFAULT_BOOK_AI_PRIVACY),
+      aiPrivacyPerBook: normalizePerBookPrivacyMap(saved.aiPrivacyPerBook),
       reader: { ...defaults.reader, ...saved.reader },
       pdf: { ...defaults.pdf, ...saved.pdf },
       typographyCalibration: normalizeTypographyCalibration(saved.typographyCalibration),
@@ -844,6 +852,33 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
     return !settingsDiff({ field: Object.hasOwn(parent, key) ? parent[key] : null, present: Object.hasOwn(parent, key) },
       { field: patch.after.present ? patch.after.value : null, present: patch.after.present }).length
   })
+  const readAtPath = (root: JsonObject, path: readonly string[]): { present: boolean; value: unknown } => {
+    let cur: unknown = root
+    for (const key of path.slice(0, -1)) {
+      if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return { present: false, value: null }
+      const obj = jsonObject(cur)
+      if (!Object.hasOwn(obj, key)) return { present: false, value: null }
+      cur = obj[key]
+    }
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return { present: false, value: null }
+    const parent = jsonObject(cur), last = path.at(-1)!
+    return Object.hasOwn(parent, last) ? { present: true, value: parent[last] } : { present: false, value: null }
+  }
+  const alignPatchesToCanonical = (patches: SettingsPatch[]): SettingsPatch[] => {
+    const client = getNativeState()
+    const rawCanonical = client.settings()
+    const normalizedCanonical = jsonObject(normalizeLegacySettings(client.settingsSnapshot().raw))
+    return patches.map(patch => {
+      if (!patch.before.present) return patch
+      const rawAt = readAtPath(rawCanonical, patch.path)
+      if (rawAt.present) return patch
+      const normAt = readAtPath(normalizedCanonical, patch.path)
+      if (normAt.present && !settingsDiff({ v: patch.before.value }, { v: normAt.value }).length) {
+        return { ...patch, before: { present: false } }
+      }
+      return patch
+    })
+  }
   const retain = (before: JsonObject, desired: JsonObject, explicit: boolean, intent?: SettingsIntent) => {
     const draft = { before: jsonClone(before), patches: settingsDiff(before, desired), explicit, intent: intent && jsonClone(intent) }
     drafts.add(draft); generation++; inspection = null
@@ -856,7 +891,7 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
     const draft = retain(before, next, false, intent)
     queue = queue.then(async () => {
       if (recoveryFence) throw stateError('settings_recovery_required')
-      await getNativeState().patchSettings(draft.patches)
+      await getNativeState().patchSettings(alignPatchesToCanonical(draft.patches))
       drafts.delete(draft)
       applyAcknowledged(next)
     })
@@ -873,12 +908,12 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
     if (!applying) void observe()
   }
   const subscribe = () => {
-    if (typeof document !== 'undefined') {
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') drainObserved()
       })
     }
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('pagehide', drainObserved)
     }
     return watch(() => owner.$state, () => {
@@ -893,7 +928,7 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
     p.after.present && (p.after.value === null || typeof p.after.value !== 'object') &&
     ((p.path.length === 2 && ['reader', 'pdf'].includes(p.path[0]!)) ||
       (p.path.length === 3 && p.path[0] === 'readingMode' && p.path[1] === 'eink') ||
-      (p.path.length === 1 && ['language', 'appearance', 'dailyGoalMinutes', 'autoReadSeconds', 'ttsEngine', 'ttsRate', 'ttsVoice', 'edgeVoice', 'localVoiceId', 'aiBaseUrl', 'aiApiKey', 'aiModel', 'httpProxy', 'corsProxy'].includes(p.path[0]!))))
+      (p.path.length === 1 && ['language', 'appearance', 'dailyGoalMinutes', 'autoReadSeconds', 'ttsEngine', 'ttsRate', 'ttsVoice', 'edgeVoice', 'localVoiceId', 'aiBaseUrl', 'aiApiKey', 'aiModel', 'aiPrivacyDefault', 'httpProxy', 'corsProxy'].includes(p.path[0]!))))
   const recover = async (): Promise<NativeSettingsRecovery> => {
     recoveryFence = true; inspection = null
     const client = getNativeState()
@@ -931,6 +966,7 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
       return task
     },
     decide(token, choice, metrics) {
+      drainObserved()
       const selected = inspection
       const decide = async () => {
         recoveryFence = true
@@ -973,7 +1009,7 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
           const local = jsonObject(jsonClone(owner.$state))
           retryAttempt = { desired, local, drafts: retained }
           // New command only after receipt resolution AND explicit fresh inspection; CAS fences races after inspection.
-          await client.patchSettings(settingsDiff(current, desired))
+          await client.patchSettings(alignPatchesToCanonical(settingsDiff(current, desired)))
           for (const draft of retained) drafts.delete(draft)
           retryAttempt = null
           applyAcknowledged(local)
@@ -1001,7 +1037,7 @@ function nativePersistence(owner: NativeSettingsOwner, onError?: (error: unknown
       const draft = retain(before, desired, true, intent)
       const task = queue.then(async () => {
         if (recoveryFence) throw stateError('settings_recovery_required')
-        await getNativeState().patchSettings(draft.patches)
+        await getNativeState().patchSettings(alignPatchesToCanonical(draft.patches))
         applyAcknowledged(before)
         drafts.delete(draft)
       })
@@ -1029,6 +1065,13 @@ export const useSettings = defineStore('settings', {
       const update = () => this.$patch(providerSelection(this.$state, id))
       if (hasNativeState()) nativePersistence(this).edit({ kind: 'provider', id }, update)
       else update()
+    },
+    setBookAiPrivacy(bookId: string, level: BookAiPrivacyLevel | null) {
+      if (!bookId) return
+      const next = { ...this.aiPrivacyPerBook }
+      if (level === null) delete next[bookId]
+      else next[bookId] = normalizePrivacyLevel(level, DEFAULT_BOOK_AI_PRIVACY)
+      this.aiPrivacyPerBook = next
     },
     persistOnChange(onError?: (error: unknown) => void) {
       if (hasNativeState()) return nativePersistence(this, onError).stop

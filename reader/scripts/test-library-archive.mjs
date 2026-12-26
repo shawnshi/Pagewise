@@ -32,15 +32,16 @@ function frontmatter(bytes) {
 
 async function importArchive(context, archivePath) {
   const page = await context.newPage()
-  await page.goto(`${base}/#/settings`, { waitUntil: 'networkidle' })
+  await page.goto(`${base}/#/settings?section=data`, { waitUntil: 'load', timeout: 60_000 })
+  await page.getByRole('button', { name: '导出书库包', exact: true }).waitFor({ state: 'visible', timeout: 20_000 })
   await page.setInputFiles('input[accept=".okf.zip,.lightread,.zip"]', archivePath)
   await page.locator('.toast').waitFor({ timeout: 15_000 })
   return page
 }
 
 async function expectOneBook(page, title) {
-  await page.goto(`${base}/#/library`, { waitUntil: 'networkidle' })
-  await page.locator('.book-card').waitFor({ timeout: 10_000 })
+  await page.goto(`${base}/#/library`, { waitUntil: 'load', timeout: 60_000 })
+  await page.locator('.book-card').waitFor({ timeout: 20_000 })
   if (await page.locator('.book-card').count() !== 1) throw new Error(`${title}: 书籍数量错误`)
   if (!(await page.locator('.book-card').innerText()).includes(title)) {
     throw new Error(`${title}: 元数据未导入`)
@@ -53,7 +54,8 @@ try {
 
   const sourceContext = await isolatedContext()
   const sourcePage = await sourceContext.newPage()
-  await sourcePage.goto(`${base}/#/library`, { waitUntil: 'networkidle' })
+  await sourcePage.goto(`${base}/#/library`, { waitUntil: 'load', timeout: 60_000 })
+  await sourcePage.locator('.book-card, .empty-title, .empty').first().waitFor({ timeout: 20_000 })
   // Legacy copied-book fixture uses the retained importer; manual library import UI is retired.
   await sourcePage.evaluate(async () => {
     const { importFile } = await import('/src/services/importer.ts')
@@ -69,7 +71,8 @@ try {
     await storage.addBooksToBooklist(id, [book.id], { addedAt: 2 })
     await storage.putBooklistWanted([{ id: 'w-archive', booklistId: id, title: '瓦尔登湖', author: '梭罗', year: 1854, addedAt: 3 }])
   })
-  await sourcePage.goto(`${base}/#/settings`, { waitUntil: 'networkidle' })
+  await sourcePage.goto(`${base}/#/settings?section=data`, { waitUntil: 'load', timeout: 60_000 })
+  await sourcePage.getByRole('button', { name: '导出书库包', exact: true }).waitFor({ state: 'visible', timeout: 20_000 })
 
   const [download] = await Promise.all([
     sourcePage.waitForEvent('download'),
@@ -157,7 +160,8 @@ try {
   const brokenContext = await isolatedContext()
   const brokenPage = await importArchive(brokenContext, brokenPath)
   if (!(await brokenPage.locator('.toast.error').count())) throw new Error('损坏包未被拒绝')
-  await brokenPage.goto(`${base}/#/library`, { waitUntil: 'networkidle' })
+  await brokenPage.goto(`${base}/#/library`, { waitUntil: 'load', timeout: 60_000 })
+  await brokenPage.locator('.book-card, .empty-title, .empty').first().waitFor({ timeout: 20_000 })
   if (await brokenPage.locator('.book-card').count() !== 0) throw new Error('损坏包发生了部分写入')
   await brokenContext.close()
 

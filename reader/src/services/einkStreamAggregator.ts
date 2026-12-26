@@ -9,6 +9,8 @@ export interface EinkStreamAggregatorOptions {
   maxWaitMs?: number
   /** Fast waveform mode during streaming flush ('du' default for compat, 'a2' for Spec v2.1 §5.4). */
   mode?: 'du' | 'a2'
+  /** Optional element getter for dirty-rect scoped streaming refresh (R1-S3). */
+  targetEl?: () => Element | null | undefined
   /** Whether E-Ink waveform & batching orchestration is active. Default: true. */
   einkEnabled?: boolean
   /** Callback invoked with each batched text delta. */
@@ -30,6 +32,7 @@ export class EinkStreamAggregator {
   private readonly minSentenceChars: number
   private readonly maxWaitMs: number
   private readonly mode: 'du' | 'a2'
+  private readonly targetEl?: () => Element | null | undefined
   private readonly einkEnabled: boolean
   private readonly onFlush: (chunk: string) => void
   private readonly onComplete?: () => void
@@ -39,6 +42,7 @@ export class EinkStreamAggregator {
   private buffer = ''
   private timer: ReturnType<typeof setTimeout> | null = null
   private enteredFastMode = false
+  private usedDirtyRect = false
   private finished = false
 
   constructor(options: EinkStreamAggregatorOptions) {
@@ -46,6 +50,7 @@ export class EinkStreamAggregator {
     this.minSentenceChars = Math.max(1, Math.min(this.maxBatchChars, Math.round(options.minSentenceChars ?? 24)))
     this.maxWaitMs = Math.max(16, Math.round(options.maxWaitMs ?? 1200))
     this.mode = options.mode ?? 'du'
+    this.targetEl = options.targetEl
     this.einkEnabled = options.einkEnabled ?? true
     this.onFlush = options.onFlush
     this.onComplete = options.onComplete
@@ -86,9 +91,15 @@ export class EinkStreamAggregator {
     if (this.finished || !this.buffer) return
     const chunk = this.buffer
     this.buffer = ''
-    if (this.einkEnabled && !this.enteredFastMode) {
-      this.enteredFastMode = true
-      onyxEpd.enterFastMode('stream', this.mode)
+    if (this.einkEnabled) {
+      const target = this.targetEl?.()
+      if (target) {
+        this.usedDirtyRect = true
+        onyxEpd.pulsePressRect(target, this.mode)
+      } else if (!this.enteredFastMode) {
+        this.enteredFastMode = true
+        onyxEpd.enterFastMode('stream', this.mode)
+      }
     }
     this.onFlush(chunk)
   }
@@ -98,10 +109,15 @@ export class EinkStreamAggregator {
     this.flush()
     this.finished = true
     this.detachAbort()
-    if (this.einkEnabled && this.enteredFastMode) {
-      onyxEpd.exitFastModeNow()
-      onyxEpd.repaint('regal')
-      this.enteredFastMode = false
+    if (this.einkEnabled) {
+      if (this.enteredFastMode) {
+        onyxEpd.exitFastModeNow()
+        onyxEpd.repaint('regal')
+        this.enteredFastMode = false
+      } else if (this.usedDirtyRect) {
+        onyxEpd.repaintAfterOverlayClose('regal', 120)
+        this.usedDirtyRect = false
+      }
     }
     this.onComplete?.()
   }
@@ -112,10 +128,15 @@ export class EinkStreamAggregator {
     this.buffer = ''
     this.finished = true
     this.detachAbort()
-    if (this.einkEnabled && this.enteredFastMode) {
-      onyxEpd.exitFastModeNow()
-      onyxEpd.repaint('regal')
-      this.enteredFastMode = false
+    if (this.einkEnabled) {
+      if (this.enteredFastMode) {
+        onyxEpd.exitFastModeNow()
+        onyxEpd.repaint('regal')
+        this.enteredFastMode = false
+      } else if (this.usedDirtyRect) {
+        onyxEpd.repaintAfterOverlayClose('regal', 120)
+        this.usedDirtyRect = false
+      }
     }
   }
 

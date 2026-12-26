@@ -213,7 +213,7 @@ test('an abort-ignoring probe times out without losing its in-flight fence or ac
 })
 test('schema masks both API and embedded proxy credentials and exposes only current providers', async () => {
   const f = fixture(), schema = await f.actions.settingsSchema({})
-  assert.deepEqual(schema.providers.map(p => p.id), ['deepseek', 'openai', 'gemini', 'openrouter'])
+  assert.deepEqual(schema.providers.map(p => p.id), ['deepseek', 'openai', 'gemini', 'openrouter', 'lan'])
   assert.equal(NATIVE_SETTINGS_FIELDS.find(f => f.path[0] === 'aiApiKey').secret, true)
   assert.equal(NATIVE_SETTINGS_FIELDS.find(f => f.path[0] === 'httpProxy').secret, true)
   assert.equal(schema.fields.some(f => f.path[0] === 'customFonts'), false)

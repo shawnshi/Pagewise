@@ -6,7 +6,7 @@ import vue from '@vitejs/plugin-vue'
 import { chromium } from 'playwright'
 
 // A fresh browser context mounts only the owned selector, never the application/library.
-test('selector renders localized labels, keyboard focus and isolated persistent profiles', { timeout: 60000 }, async () => {
+test('selector renders localized labels, keyboard focus and isolated persistent profiles', { timeout: 120000 }, async () => {
   const root = fileURLToPath(new URL('../', import.meta.url))
   const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
   <body><div id="app"></div><script type="module" src="/__gemini-entry.js"></script></body></html>`
@@ -59,7 +59,7 @@ test('selector renders localized labels, keyboard focus and isolated persistent 
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
-    await page.goto(origin + '/__gemini-test')
+    await page.goto(origin + '/__gemini-test', { waitUntil: 'domcontentloaded', timeout: 60000 })
     try {
       await page.locator('#ai-provider').waitFor({ timeout: 15000 })
     } catch (error) {

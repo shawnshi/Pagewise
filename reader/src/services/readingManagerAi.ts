@@ -38,7 +38,11 @@ export class ReadingManagerAiError extends Error {
 
 export interface AiRuntimeDeps {
   isConfigured?: () => boolean
-  streamChat?: (messages: AiMessage[], signal?: AbortSignal) => AsyncIterable<string>
+  streamChat?: (
+    messages: AiMessage[],
+    signal?: AbortSignal,
+    options?: { bookId?: string | null; scope?: 'metadata_notes' | 'excerpt' | 'proactive' },
+  ) => AsyncIterable<string>
 }
 
 /** 安全清理并截断提示词文本，剔除 \0 空字符 */
@@ -80,6 +84,7 @@ async function runAiJsonPrompt(
   messages: AiMessage[],
   signal?: AbortSignal,
   deps?: AiRuntimeDeps,
+  bookId?: string | null,
 ): Promise<Record<string, unknown>> {
   let isConfigured = deps?.isConfigured
   let streamChat = deps?.streamChat
@@ -97,7 +102,7 @@ async function runAiJsonPrompt(
 
   let output = ''
   try {
-    for await (const chunk of streamChat(messages, signal)) {
+    for await (const chunk of streamChat(messages, signal, { bookId, scope: 'metadata_notes' })) {
       signal?.throwIfAborted()
       output += chunk
     }
@@ -210,7 +215,7 @@ export async function synthesizeBookAnnotationsWithAi(
     },
   ]
 
-  const json = await runAiJsonPrompt(messages, signal, deps)
+  const json = await runAiJsonPrompt(messages, signal, deps, book.id)
 
   const summary = sanitizePromptText(String(json.summary ?? ''), 1200)
   if (!summary) {
@@ -466,7 +471,7 @@ export async function generateReadingCatchupWithAi(
     },
   ]
 
-  const json = await runAiJsonPrompt(messages, signal, deps)
+  const json = await runAiJsonPrompt(messages, signal, deps, book.id)
 
   const whereYouLeftOff = sanitizePromptText(String(json.whereYouLeftOff ?? ''), 800)
   const nextStepSuggestion = sanitizePromptText(String(json.nextStepSuggestion ?? ''), 400)

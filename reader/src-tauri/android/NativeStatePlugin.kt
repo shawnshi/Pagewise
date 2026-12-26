@@ -153,4 +153,17 @@ class NativeStatePlugin(
 }
 
 private val ALLOWED_LIBRARY_COMMANDS =
-    setOf("searchKnowledge", "aiArtifactList", "aiArtifactSave", "aiArtifactDelete")
+    setOf(
+        "searchKnowledge",
+        "aiArtifactList",
+        "aiArtifactSave",
+        "aiArtifactDelete",
+        "aiQueueEnqueue",
+        "aiQueueList",
+        "aiQueueUpdate",
+        "aiQueueDelete",
+        "srsCardListDue",
+        "srsCardUpsert",
+        "srsCardReview",
+        "srsCardDelete",
+    )

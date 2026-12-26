@@ -113,6 +113,7 @@ internal class NativeStateStore(
     }
 
     private val locator = context.getSharedPreferences("pagewise-native-state-location", Context.MODE_PRIVATE)
+    private val vault = NativeCredentialVault(context)
     private val root: String
     private val database: SQLiteDatabase
 
@@ -231,7 +232,21 @@ internal class NativeStateStore(
         val current =
             rows("SELECT revision,json FROM native_core_settings WHERE id=1").singleOrNull()
                 ?: throw NativeStateFailure("native_state_schema_mismatch")
-        return JSONObject().put("revision", current["revision"]!!.toLong()).put("raw", current["json"]!!)
+        val rawJson = current["json"]!!
+        val hydrated =
+            runCatching { vault.hydrateFromVault(JSONObject(rawJson)) }.getOrNull()
+        if (hydrated != null) {
+            if (hydrated.migrated) {
+                val scrubbed = vault.scrubForPersistence(hydrated.settings).toString()
+                runCatching {
+                    execute("UPDATE native_core_settings SET json=? WHERE id=1", listOf(scrubbed))
+                }
+            }
+            return JSONObject()
+                .put("revision", current["revision"]!!.toLong())
+                .put("raw", hydrated.settings.toString())
+        }
+        return JSONObject().put("revision", current["revision"]!!.toLong()).put("raw", rawJson)
     }
 
     private fun readyStatus(): JSONObject {
@@ -414,7 +429,10 @@ internal class NativeStateStore(
             val identity = JSONObject(migration["identity"]!!)
             val device = if (identity.isNull("deviceId")) UUID.randomUUID().toString() else identity.getString("deviceId")
             execute("INSERT INTO native_core_identity VALUES(1,?)", listOf(device))
-            execute("INSERT INTO native_core_settings VALUES(1,1,?)", listOf(migration["settings"]))
+            val scrubbedSettings =
+                runCatching { vault.scrubForPersistence(JSONObject(migration["settings"]!!)).toString() }
+                    .getOrElse { migration["settings"]!! }
+            execute("INSERT INTO native_core_settings VALUES(1,1,?)", listOf(scrubbedSettings))
             val hashes = identity.getJSONArray("hashes")
             for (i in 0 until hashes.length()) {
                 val pair = hashes.getJSONArray(i)
@@ -528,7 +546,8 @@ internal class NativeStateStore(
         }
         val raw = root.toString()
         if (raw.toByteArray(Charsets.UTF_8).size > MAX_JSON) throw NativeStateFailure("resource_limit")
-        execute("UPDATE native_core_settings SET revision=revision+1,json=? WHERE id=1", listOf(raw))
+        val scrubbedRaw = vault.scrubForPersistence(root).toString()
+        execute("UPDATE native_core_settings SET revision=revision+1,json=? WHERE id=1", listOf(scrubbedRaw))
         return JSONObject().put("revision", current.getLong("revision") + 1).put("raw", raw)
     }
 

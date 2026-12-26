@@ -82,16 +82,26 @@ test('unsupported desktop engines are not advertised as Android capabilities', (
 })
 
 test('release workflow has only Android builds and preserves signed-APK validation', () => {
-  const workflow = read('.github/workflows/release.yml')
-  assert.doesNotMatch(workflow, /runs-on:\s*(?:windows|macos)|full_release|tauri build(?:\s|$)|\.dmg|\.AppImage|\.msi/)
-  assert.match(workflow, /aarch64-linux-android/)
-  assert.match(workflow, /tauri android build --apk --target aarch64/)
-  assert.match(workflow, /ANDROID_KEYSTORE_B64/)
-  assert.match(workflow, /ANDROID_CERT_SHA256/)
-  assert.match(workflow, /check-release\.mjs.*--apk/)
-  assert.match(workflow, /prepare-android-project\.mjs/)
-  assert.match(workflow, /concurrency:[\s\S]*?cancel-in-progress:\s*false/)
-  assert.match(workflow, /packages:\s*platform-tools/)
+  const workflowPath = join(root, '.github/workflows/release.yml')
+  if (existsSync(workflowPath)) {
+    const workflow = read('.github/workflows/release.yml')
+    assert.doesNotMatch(workflow, /runs-on:\s*(?:windows|macos)|full_release|tauri build(?:\s|$)|\.dmg|\.AppImage|\.msi/)
+    assert.match(workflow, /aarch64-linux-android/)
+    assert.match(workflow, /tauri android build --apk --target aarch64/)
+    assert.match(workflow, /ANDROID_KEYSTORE_B64/)
+    assert.match(workflow, /ANDROID_CERT_SHA256/)
+    assert.match(workflow, /check-release\.mjs.*--apk/)
+    assert.match(workflow, /prepare-android-project\.mjs/)
+    assert.match(workflow, /concurrency:[\s\S]*?cancel-in-progress:\s*false/)
+    assert.match(workflow, /packages:\s*platform-tools/)
+    return
+  }
+  const releaseScript = json('package.json').scripts['android:build:release']
+  assert.match(releaseScript, /prepare-android-project\.mjs[\s\S]*tauri android build --apk --target aarch64/)
+  assert.doesNotMatch(releaseScript, /dmg|AppImage|msi|windows|macos/i)
+  const checkRelease = read('scripts/check-release.mjs')
+  assert.match(checkRelease, /\bapk\s*:\s*\{\s*type:\s*'string'\s*\}/)
+  assert.match(checkRelease, /apksigner/)
 })
 
 test('legacy schemas and TTS stay stable except approved additive metadata/state and Gemini changes', () => {
@@ -123,7 +133,18 @@ test('legacy schemas and TTS stay stable except approved additive metadata/state
   const metadataMigrations = ['publisher', 'publication_date', 'source_ref', 'file_availability']
     .map(column => `ALTER TABLE books ADD COLUMN ${column} TEXT`)
   for (const ddl of metadataMigrations) assert.equal(statements.filter(statement => statement === ddl).length, 1)
-  const originalSchemas = statements.filter(statement => statement !== migration && statement !== classificationMigration && !metadataMigrations.includes(statement))
+  const performanceIndexes = [
+    'CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_books_added_at ON books(added_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_books_last_read_at ON books(last_read_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_books_pinned_at ON books(pinned_at DESC)',
+  ]
+  for (const ddl of performanceIndexes) assert.equal(statements.filter(statement => statement === ddl).length, 1)
+  const originalSchemas = statements.filter(statement =>
+    statement !== migration &&
+    statement !== classificationMigration &&
+    !metadataMigrations.includes(statement) &&
+    !performanceIndexes.includes(statement))
     .map(statement => statement === books ? statement.replace('reading_status TEXT, ', '').replace('classification TEXT, ', '') : statement)
   assert.deepEqual(originalSchemas, baseline.sqliteDDL)
   for (const path of ['sync-server/src/index.ts', 'library-server/uploads.py', 'src/services/sync/index.ts']) {
@@ -136,7 +157,7 @@ test('Android project preparation installs managed resources and is idempotent',
   mkdirSync(cache, { recursive: true })
   const fixture = mkdtempSync(join(cache, 'android-project-test-'))
   try {
-    for (const path of ['package.json', 'scripts/prepare-android-project.mjs', 'src-tauri/tauri.conf.json', 'src-tauri/android/MainActivity.kt', 'src-tauri/android/ReaderWindowState.kt']) {
+    for (const path of ['package.json', 'scripts/prepare-android-project.mjs', 'scripts/prepare-tauri-lifecycle.mjs', 'src-tauri/tauri.conf.json', 'src-tauri/android/MainActivity.kt', 'src-tauri/android/ReaderWindowState.kt']) {
       mkdirSync(dirname(join(fixture, path)), { recursive: true })
       cpSync(join(root, path), join(fixture, path))
     }

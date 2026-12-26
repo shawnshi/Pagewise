@@ -37,7 +37,6 @@ async function ensureKokoroCatalog() {
   DEFAULT_KOKORO_SID.value = mod.DEFAULT_KOKORO_SID
   kokoroLabelFn = mod.kokoroVoiceLabel
 }
-watch(() => settings.ttsEngine, engine => { if (engine === 'local') void ensureKokoroCatalog() }, { immediate: true })
 import LevelSlider from '../components/LevelSlider.vue'
 import { useReadingTimer } from '../composables/useReadingTimer'
 import { usePortraitView } from '../composables/usePortraitView'
@@ -67,6 +66,19 @@ import { onyxEpd } from '../services/onyxEpd'
 import { onyxFrontLight, type OnyxLightPresetId } from '../services/onyxFrontLight'
 import { onyxNativeAccelerator } from '../services/onyxNativeAccelerator'
 import { EinkStreamAggregator } from '../services/einkStreamAggregator'
+import { useEpubFootnotes } from '../composables/useEpubFootnotes'
+import { useBilingualStage } from '../composables/useBilingualStage'
+import { useEpdLifecycleCoordinator } from '../composables/useEpdLifecycleCoordinator'
+import FootnoteCitationPopover from '../components/FootnoteCitationPopover.vue'
+import EditorialMarginColumn from '../components/EditorialMarginColumn.vue'
+import { semanticGesturePrompt, type SemanticGestureResult } from '../services/semanticInk'
+import { buildContextualIntentChips } from '../services/aiContextChips'
+import { effectiveBookPrivacyLevel, privacyLevelLabel, type BookAiPrivacyLevel } from '../services/aiPrivacyFence'
+import { saveAiArtifact } from '../services/aiArtifacts'
+import { chunkTextBlocks, knowledgeIndex } from '../services/knowledgeIndex'
+import { formatRetrievedEvidenceBlocks, verifyAndSanitizeCitations, type GroundedEvidenceRef } from '../services/citationGuard'
+import { shouldShowCatchUpBanner, createDwellPrefetchController } from '../services/predictivePrefetch'
+import { enqueueOfflineAiTask, drainOfflineAiQueue } from '../services/aiTaskQueue'
 import PagewiseCompanionToggle from '../components/PagewiseCompanionToggle.vue'
 import PagewiseCompanionConsent from '../components/PagewiseCompanionConsent.vue'
 import PagewiseCompanionCard from '../components/PagewiseCompanionCard.vue'
@@ -90,6 +102,7 @@ import { countSpeechChars, recordPace, paceCps, humanizeDuration, finishClock, t
 const route = useRoute()
 const router = useRouter()
 const settings = useSettings()
+watch(() => settings.ttsEngine, engine => { if (engine === 'local') void ensureKokoroCatalog() }, { immediate: true })
 const library = useLibrary()
 const bookId = String(route.params.id)
 
@@ -243,12 +256,98 @@ const barsVisible = ref(true)
 let barsTimer: ReturnType<typeof setTimeout> | undefined
 
 // 脚注内联浮卡与大图/大表缩放预览模态框 (E-Ink 零遮罩零动画)
+const epubFootnotes = useEpubFootnotes()
 const epubFootnote = ref<{ text: string; href: string } | null>(null)
 const epubMediaModal = ref<{ kind: 'image' | 'table'; src?: string; alt?: string; html?: string; zoom: number } | null>(null)
+const activeFootnotePopover = computed(() => {
+  if (epubFootnotes.activeFootnote.value) return epubFootnotes.activeFootnote.value
+  if (epubFootnote.value) return { href: epubFootnote.value.href, label: settings.language === 'en' ? 'Footnote' : '脚注', text: epubFootnote.value.text, loading: false }
+  return null
+})
+const requestedBilingualMode = computed(() => (settings.reader.maxColumnCount === 2 ? 'side-by-side' : 'stacked'))
+const companionSplitOpen = computed(() => wideReaderViewport.value && (panel.value === 'ai' || (panel.value === 'none' && Boolean(lateCompanion.value?.outlineOpen.value))))
+const stageViewportWidth = computed(() => typographyViewport.value.width || 0)
+const bilingualStage = useBilingualStage(stageViewportWidth, requestedBilingualMode, companionSplitOpen)
+const epdLifecycle = useEpdLifecycleCoordinator(() => modes.einkActive.value)
+const readerAiChips = computed(() => buildContextualIntentChips({
+  format: meta.value?.format || 'epub',
+  category: meta.value?.classification?.category?.value || meta.value?.tags?.[0] || '',
+  language: settings.language === 'en' ? 'en' : 'zh',
+  hasSelection: Boolean(selection.value?.text),
+}))
+const readerAiPrivacyLevel = computed<BookAiPrivacyLevel>(() => effectiveBookPrivacyLevel(settings, bookId))
+const readerAiPrivacyText = computed(() => privacyLevelLabel(readerAiPrivacyLevel.value, settings.language === 'en' ? 'en' : 'zh'))
+const readerAiPrivacyMenuOpen = ref(false)
+const READER_PRIVACY_ORDER: readonly BookAiPrivacyLevel[] = ['L0', 'L1', 'L2', 'L3']
+
+function setReaderPrivacyLevel(lv: BookAiPrivacyLevel) {
+  settings.setBookAiPrivacy(bookId, lv)
+  readerAiPrivacyMenuOpen.value = false
+}
+
+async function saveAiReplyToArtifact(content: string) {
+  if (!content.trim()) return
+  await saveAiArtifact({
+    id: `art-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    bookId,
+    kind: 'qa',
+    title: `${meta.value?.title || bookId} · ${settings.language === 'en' ? 'Q&A' : '问答'}`,
+    bodyMarkdown: content,
+    citationsJson: '[]',
+    updatedAt: Date.now(),
+  })
+  toast(settings.language === 'en' ? 'Saved to AI cards' : '已存为 AI 卡片', 'success')
+}
+
+const epubMarginOpen = ref(false)
+async function handleEpubSemanticGesture(payload: { gesture: SemanticGestureResult }) {
+  const { gesture } = payload
+  if (gesture.kind === 'none') return
+  const shown = displayedContent()
+  const visible = view?.lastLocation?.range as Range | undefined
+  const excerptObj = readerRangeExcerpt(visible?.startContainer.ownerDocument === shown?.doc ? visible : undefined)
+  const excerpt = excerptObj.text || ''
+  const lang = settings.language === 'en' ? 'en' : 'zh'
+  if (gesture.kind === 'margin_bracket') {
+    const snippet = excerpt.replace(/\s+/g, ' ').trim().slice(0, 360)
+    await saveAiArtifact({
+      id: `brk-${bookId}-${Date.now()}`,
+      bookId,
+      kind: 'card',
+      title: `${meta.value?.title || bookId} · 摘录`,
+      bodyMarkdown: snippet || (chapterLabel.value || '括号标出区域'),
+      citationsJson: '[]',
+      updatedAt: Date.now(),
+    })
+    if (snippet) {
+      const chunks = chunkTextBlocks({
+        bookId,
+        format: meta.value?.format || 'epub',
+        spineIndex: activeSpineIndex.value,
+        chapter: chapterLabel.value || '',
+        locatorBase: `spine:${activeSpineIndex.value}`,
+        text: snippet,
+      })
+      if (chunks.length) void knowledgeIndex.upsert(chunks)
+    }
+    toast(lang === 'en' ? 'Captured excerpt card' : '已静默摘录本段论点', 'info')
+    return
+  }
+  epubMarginOpen.value = false
+  panel.value = 'ai'
+  showBars()
+  void sendAi(semanticGesturePrompt(gesture.kind, excerpt.slice(0, 400), lang), excerptObj)
+}
+
+function closeActiveFootnote() {
+  epubFootnote.value = null
+  epubFootnotes.closeFootnote()
+  epdLifecycle.afterOverlayClose('regal')
+}
 
 const anyOverlayOpen = (blockingOnly = false) => {
   const dockedSidePanel = blockingOnly && panel.value !== 'none' && (container.value?.clientWidth ?? 9999) >= 680
-  return (panel.value !== 'none' && !dockedSidePanel) || settingsOpen.value || ttsPanel.value || modes.panelOpen.value || !!activeAnnotation.value || jumpOpen.value || Boolean(lateCompanion.value?.overlayOpen.value) || readerMoreOpen.value || endRecommendationsOpen.value || !!epubFootnote.value || !!epubMediaModal.value
+  return (panel.value !== 'none' && !dockedSidePanel) || settingsOpen.value || ttsPanel.value || modes.panelOpen.value || !!activeAnnotation.value || jumpOpen.value || Boolean(lateCompanion.value?.overlayOpen.value) || readerMoreOpen.value || endRecommendationsOpen.value || !!activeFootnotePopover.value || !!epubMediaModal.value
 }
 
 /** 显示工具栏; autoHide 时若几秒内无交互且无面板打开则自动隐去 */
@@ -282,6 +381,7 @@ function closeOverlays() {
   if (!activeAnnotation.value || noteDraft.value === (activeAnnotation.value.note ?? '')) activeAnnotation.value = null
   jumpOpen.value = false
   epubFootnote.value = null
+  epubFootnotes.closeFootnote()
   epubMediaModal.value = null
 }
 
@@ -458,9 +558,146 @@ function onAiInputEnter(e: KeyboardEvent) {
   void sendAi()
 }
 
+const aiCitationsByMsg = reactive<Record<number, GroundedEvidenceRef[]>>({})
+const activeSpineIndex = ref(0)
+const catchUpDismissed = ref(false)
+const catchUpOpen = ref(false)
+const catchUpBanner = computed(() => {
+  if (catchUpDismissed.value) return { show: false, idleDays: 0 }
+  return shouldShowCatchUpBanner(meta.value)
+})
+const indexedSpineSet = new Set<number>()
+const pendingIndexDocs = new Map<number, { doc: Document; chapter: string }>()
+let pendingIndexTimer: ReturnType<typeof setTimeout> | null = null
+function flushPendingSpineIndex() {
+  pendingIndexTimer = null
+  const nextEntry = pendingIndexDocs.entries().next()
+  if (nextEntry.done) return
+  const [spineIndex, payload] = nextEntry.value
+  pendingIndexDocs.delete(spineIndex)
+  if (!indexedSpineSet.has(spineIndex) && payload.doc?.body?.isConnected) {
+    const rawText = (payload.doc.body.textContent ?? '').trim()
+    if (rawText) {
+      indexedSpineSet.add(spineIndex)
+      const chunks = chunkTextBlocks({
+        bookId,
+        format: meta.value?.format || 'epub',
+        spineIndex,
+        chapter: payload.chapter,
+        locatorBase: `spine:${spineIndex}`,
+        text: rawText,
+      })
+      if (chunks.length) void knowledgeIndex.upsert(chunks)
+    }
+  }
+  if (pendingIndexDocs.size > 0) schedulePendingSpineIndex(800)
+}
+function schedulePendingSpineIndex(delayMs = 1500) {
+  if (pendingIndexTimer !== null) clearTimeout(pendingIndexTimer)
+  pendingIndexTimer = setTimeout(() => {
+    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback
+    if (typeof ric === 'function') ric(() => flushPendingSpineIndex(), { timeout: 1000 })
+    else flushPendingSpineIndex()
+  }, delayMs)
+}
+const dwellPrefetch = createDwellPrefetchController({
+  canPrefetch: () =>
+    readerAiPrivacyLevel.value === 'L3'
+    && (typeof navigator === 'undefined' || navigator.onLine !== false)
+    && !loading.value,
+  onPrefetch: async key => {
+    const nextIdx = activeSpineIndex.value + 1
+    if (indexedSpineSet.has(nextIdx)) return
+    const sec = view?.book?.sections?.[nextIdx]
+    if (!sec?.createDocument) return
+    try {
+      const doc = await sec.createDocument()
+      const rawText = (doc?.body?.textContent ?? '').trim()
+      if (!rawText) return
+      const chunks = chunkTextBlocks({
+        bookId,
+        format: meta.value?.format || 'epub',
+        spineIndex: nextIdx,
+        chapter: chapterLabel.value || key,
+        locatorBase: `spine:${nextIdx}`,
+        text: rawText,
+      })
+      if (chunks.length) {
+        indexedSpineSet.add(nextIdx)
+        await knowledgeIndex.upsert(chunks)
+      }
+    } catch { /* ignore prefetch failure */ }
+  },
+})
+
+function onOnlineDrainQueue() {
+  void drainOfflineAiQueue(async task => {
+    const payload = JSON.parse(task.payloadJson || '{}') as { question?: string; chapter?: string }
+    const q = (payload.question || '').trim()
+    if (!q || !aiConfigured()) throw new Error('offline_drain_skipped')
+    const msgs = buildReaderMessages({
+      book: { title: meta.value?.title, author: meta.value?.author },
+      chapter: payload.chapter || chapterLabel.value,
+      lang: settings.language,
+      question: q,
+    })
+    let text = ''
+    for await (const delta of chatStream(msgs, undefined, { bookId: task.bookId, scope: 'excerpt' })) {
+      text += delta
+    }
+    if (text.trim()) {
+      await saveAiArtifact({
+        id: `off-${task.id}`,
+        bookId: task.bookId,
+        kind: 'qa',
+        title: `${meta.value?.title || task.bookId} · 离线补答`,
+        bodyMarkdown: `Q: ${q}\n\n${text.trim()}`,
+        citationsJson: '[]',
+        updatedAt: Date.now(),
+      })
+    }
+  })
+}
+
+async function queueCurrentOfflineQuestion() {
+  const q = aiInput.value.trim()
+  if (!q) return
+  await enqueueOfflineAiTask({
+    bookId,
+    kind: 'question',
+    payload: { question: q, chapter: chapterLabel.value || '', spineIndex: activeSpineIndex.value },
+  })
+  aiInput.value = ''
+  toast(settings.language === 'en' ? 'Queued for when online' : '已加入离线待问队列', 'info')
+}
+
+function jumpToEvidenceLocator(locator: string) {
+  if (!locator) return
+  if (locator.startsWith('epubcfi(')) {
+    recordJumpOrigin()
+    void view?.goTo(locator).catch(() => {})
+    return
+  }
+  const m = /^spine:(\d+)/.exec(locator)
+  if (m) {
+    recordJumpOrigin()
+    const idx = Number(m[1])
+    void view?.goTo(idx).catch(() => {})
+  }
+}
+
 async function sendAi(text?: string, suppliedContext?: ReaderAssistantContext) {
   const content = (text ?? aiInput.value).trim()
   if (!content || aiStreaming.value) return
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    await enqueueOfflineAiTask({
+      bookId,
+      kind: 'question',
+      payload: { question: content, chapter: chapterLabel.value || '', spineIndex: activeSpineIndex.value },
+    })
+    toast(settings.language === 'en' ? 'Offline: queued question' : '当前离线：已加入待问队列', 'info')
+    return
+  }
   const session = ++aiSession
   const context = readerContext.capture()
   aiAbort = new AbortController()
@@ -468,11 +705,14 @@ async function sendAi(text?: string, suppliedContext?: ReaderAssistantContext) {
   aiMessages.value.push({ role: 'user', content })
   aiMessages.value.push({ role: 'assistant', content: '', complete: false })
   const user = aiMessages.value[aiMessages.value.length - 2]
-  const reply = aiMessages.value[aiMessages.value.length - 1]
+  const replyIdx = aiMessages.value.length - 1
+  const reply = aiMessages.value[replyIdx]
   aiStreaming.value = true
   aiScrollToEnd()
   const streamAgg = new EinkStreamAggregator({
     einkEnabled: modes.einkActive.value,
+    mode: 'a2',
+    targetEl: () => aiListEl.value,
     signal: aiAbort.signal,
     onFlush: chunk => {
       if (session !== aiSession || !readerContext.current(context)) return
@@ -484,11 +724,19 @@ async function sendAi(text?: string, suppliedContext?: ReaderAssistantContext) {
     const shown = displayedContent()
     const visible = view?.lastLocation?.range as Range | undefined
     user.context = suppliedContext ?? readerRangeExcerpt(visible?.startContainer.ownerDocument === shown?.doc ? visible : undefined)
+    const hits = await knowledgeIndex.search({
+      query: content,
+      bookId,
+      horizon: { maxSpineIndex: activeSpineIndex.value },
+      limit: 4,
+    })
+    const evidenceRefs = formatRetrievedEvidenceBlocks(hits, 4)
     const messages = buildReaderMessages({
       book: { title: meta.value?.title, author: meta.value?.author }, chapter: chapterLabel.value,
       lang: settings.language, question: content, context: user.context, history: aiMessages.value.slice(0, -2),
+      retrievedChunks: evidenceRefs,
     })
-    for await (const delta of chatStream(messages, aiAbort.signal)) {
+    for await (const delta of chatStream(messages, aiAbort.signal, { bookId, scope: 'excerpt' })) {
       if (session !== aiSession || !readerContext.current(context)) {
         streamAgg.abort()
         return
@@ -497,6 +745,9 @@ async function sendAi(text?: string, suppliedContext?: ReaderAssistantContext) {
     }
     if (session === aiSession && readerContext.current(context)) {
       streamAgg.complete()
+      const checked = verifyAndSanitizeCitations(reply.content, evidenceRefs)
+      reply.content = checked.sanitizedAnswer
+      aiCitationsByMsg[replyIdx] = checked.verifiedRefs
       reply.complete = !!reply.content.trim()
       if (!reply.complete) reply.content = t('ai.emptyReply')
       else if (text === undefined && aiInput.value.trim() === content) aiInput.value = ''
@@ -940,8 +1191,13 @@ function onWindowResize() {
   }, 200)
 }
 window.addEventListener('resize', onWindowResize)
+window.addEventListener('online', onOnlineDrainQueue)
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onWindowResize)
+  window.removeEventListener('online', onOnlineDrainQueue)
+  dwellPrefetch.dispose()
+  if (pendingIndexTimer !== null) { clearTimeout(pendingIndexTimer); pendingIndexTimer = null }
+  pendingIndexDocs.clear()
   clearTimeout(geometryTimer)
 })
 
@@ -952,6 +1208,8 @@ function onRelocate(e: CustomEvent) {
   const reason = rendererEvent ? (pageTurning || autoReading.value ? 'page' : capturedReason) : null
   const primary = !loading.value && !typographyApplying.value && readerSession.relocate({ cfi: cfi ?? '', fraction: frac ?? 0 })
   if (primary) {
+    dwellPrefetch.notifyLocationChange(`${activeSpineIndex.value}:${Math.round((frac ?? 0) * 100)}`)
+    if (pendingIndexDocs.size > 0) schedulePendingSpineIndex(1500)
     modes.onRelocate({ ...e.detail, reason: reason ?? (typeof e.detail?.reason === 'string' ? e.detail.reason : undefined) })
     dj.onRelocate(e.detail)
     if (ttsState.value === 'playing' || modes.progressActive.value) pingReadingAuto()
@@ -2708,6 +2966,7 @@ function onRendererSectionChange(e: Event) {
 /** 跨章连续滚动: 远处的分节被卸载 (文档随后销毁), 释放挂在上面的图层 */
 function onRendererUnload(e: Event) {
   const detail = (e as CustomEvent).detail
+  if (typeof detail?.index === 'number') pendingIndexDocs.delete(detail.index)
   modes.onSectionUnload(detail)
   dj.onSectionUnload(detail)
 }
@@ -2719,6 +2978,13 @@ function onSectionLoad(e: CustomEvent) {
     dj.onSectionLoad(e.detail)
   }
   const { doc, index } = e.detail
+  if (typeof index === 'number' && index >= 0) {
+    activeSpineIndex.value = index
+    if (!indexedSpineSet.has(index) && doc) {
+      pendingIndexDocs.set(index, { doc, chapter: chapterLabel.value || '' })
+      schedulePendingSpineIndex(1500)
+    }
+  }
   for (const resolve of sectionLoadResolvers.splice(0)) resolve()
   // 竖排书不启用跨章连续滚动 (docs/continuous-scroll.md §9): 第一次见到竖排分节时撤掉 continuous
   if (!bookVertical) {
@@ -3038,15 +3304,31 @@ function handleEpubFootnoteEvent(e: MouseEvent, doc: Document): boolean {
   if (!isNoteref) return false
   const base = rawHref.slice(0, hashIdx)
   if (base && (!doc.location?.href || !doc.location.href.endsWith(base))) {
-    recordJumpOrigin()
-    return false
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    epubFootnote.value = null
+    void epubFootnotes.resolveFootnote(view, rawHref, link.textContent ?? '').then(resolved => {
+      if (!resolved) {
+        recordJumpOrigin()
+        void view?.goTo(rawHref).catch(() => toast(t('reader.cantGoto'), 'error'))
+      }
+    })
+    return true
   }
   let decoded = frag
   try { decoded = decodeURIComponent(frag) } catch { /* keep raw */ }
   const noteEl = decoded ? doc.getElementById(decoded) : null
   if (!noteEl) {
-    recordJumpOrigin()
-    return false
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    epubFootnote.value = null
+    void epubFootnotes.resolveFootnote(view, rawHref, link.textContent ?? '').then(resolved => {
+      if (!resolved) {
+        recordJumpOrigin()
+        void view?.goTo(rawHref).catch(() => toast(t('reader.cantGoto'), 'error'))
+      }
+    })
+    return true
   }
   const text = (noteEl.textContent ?? '').replace(/\s+/g, ' ').trim()
   if (!text || text.length > 1500) {
@@ -3055,13 +3337,15 @@ function handleEpubFootnoteEvent(e: MouseEvent, doc: Document): boolean {
   }
   e.preventDefault()
   e.stopImmediatePropagation()
+  epubFootnotes.closeFootnote()
   epubFootnote.value = { text, href: rawHref }
   return true
 }
 
 function jumpToFootnoteSource() {
-  const fn = epubFootnote.value
+  const fn = activeFootnotePopover.value
   epubFootnote.value = null
+  epubFootnotes.closeFootnote()
   if (!fn?.href) return
   recordJumpOrigin()
   interruptTTSForReposition()
@@ -4245,7 +4529,7 @@ onMounted(async () => {
     syncSleepCoverIfEnabled()
     // 跨章连续滚动的渲染器事件 (view 不转发): 主章切换、远处分节卸载。旧版渲染器不会派发
     view.renderer?.addEventListener?.('section-change', onRendererSectionChange)
-    view.renderer?.addEventListener?.('unload', onRendererUnload)
+    view.renderer?.addEventListener?.('section-unload', onRendererUnload)
     toc.value = view.book?.toc ?? []
     secSizes = sectionSizes(view.book?.sections ?? [])
     bookCjk.value = /^(zh|ja|ko)(-|$)/i.test(bookTypographyContext.value.language) || (bookTypographyContext.value.language === 'und' && (view.language?.isCJK ?? true))
@@ -4621,7 +4905,23 @@ onBeforeRouteLeave(async () => {
     </header>
 
     <!-- 正文与宽屏分屏工作区 -->
-    <div class="reader-stage" :class="{ 'has-panel': panel !== 'none' || (dj.outlineOpen.value && wideReaderViewport) }">
+    <div class="reader-stage" :class="{ 'has-panel': panel !== 'none' || (dj.outlineOpen.value && wideReaderViewport), 'bilingual-squeezed': bilingualStage.isSqueezed.value }" :data-bilingual-mode="bilingualStage.effectiveMode.value">
+      <div v-if="catchUpBanner.show" class="catchup-strip" role="region" aria-label="断点前情提要">
+        <button type="button" class="catchup-strip-btn" @click="catchUpOpen = !catchUpOpen">
+          {{ settings.language === 'en'
+            ? `Paused ${catchUpBanner.idleDays} days · Quick catch-up`
+            : `距上次阅读已 ${catchUpBanner.idleDays} 天 · 查看 30 秒前情提要` }}
+        </button>
+        <button type="button" class="btn btn-sm" @click="catchUpDismissed = true">{{ t('common.close') }}</button>
+        <p v-if="catchUpOpen" class="catchup-strip-body">
+          {{ settings.language === 'en'
+            ? `Current progress ${Math.round((meta?.progress ?? 0) * 100)}% · Chapter: ${chapterLabel || meta?.title}. Use the assistant for spoiler-safe recap.`
+            : `当前进度 ${Math.round((meta?.progress ?? 0) * 100)}% · 当前章节：${chapterLabel || meta?.title}。点击“阅读助手”可基于前序已读内容生成防剧透前情提要。` }}
+        </p>
+      </div>
+      <div v-if="bilingualStage.isSqueezed.value" class="bilingual-squeeze-banner" role="status">
+        {{ settings.language === 'en' ? 'Narrow split width: switched to stacked layout' : '已自动切换为上下对照' }}
+      </div>
       <button
         v-if="!loading && !error && !scribbleEnabled"
         type="button"
@@ -4721,12 +5021,30 @@ onBeforeRouteLeave(async () => {
           </div>
           <template v-else>
             <div ref="aiListEl" class="panel-body ai-list">
+              <div class="reader-ai-privacy-row">
+                <button type="button" class="btn btn-sm reader-privacy-pill" :aria-expanded="readerAiPrivacyMenuOpen" @click="readerAiPrivacyMenuOpen = !readerAiPrivacyMenuOpen">{{ readerAiPrivacyText }}</button>
+                <div v-if="readerAiPrivacyMenuOpen" class="reader-privacy-options" role="group">
+                  <button
+                    v-for="lv in READER_PRIVACY_ORDER"
+                    :key="lv"
+                    type="button"
+                    class="btn btn-sm"
+                    :class="{ 'btn-primary': readerAiPrivacyLevel === lv }"
+                    @click="setReaderPrivacyLevel(lv)"
+                  >{{ privacyLevelLabel(lv, settings.language === 'en' ? 'en' : 'zh') }}</button>
+                </div>
+              </div>
               <template v-if="!aiMessages.length">
                 <p class="panel-empty">{{ t('ai.intro') }}</p>
                 <div class="ai-quick-prompts">
-                  <button type="button" class="btn btn-sm ai-quick-chip" :disabled="aiStreaming" @click="sendAi(t('ai.quickSummary'))">{{ t('ai.quickSummary') }}</button>
-                  <button type="button" class="btn btn-sm ai-quick-chip" :disabled="aiStreaming" @click="sendAi(t('ai.quickLogic'))">{{ t('ai.quickLogic') }}</button>
-                  <button type="button" class="btn btn-sm ai-quick-chip" :disabled="aiStreaming" @click="sendAi(t('ai.quickConcepts'))">{{ t('ai.quickConcepts') }}</button>
+                  <button
+                    v-for="chip in readerAiChips"
+                    :key="chip.id"
+                    type="button"
+                    class="btn btn-sm ai-quick-chip"
+                    :disabled="aiStreaming || readerAiPrivacyLevel === 'L0'"
+                    @click="sendAi(chip.prompt)"
+                  >{{ chip.label }}</button>
                 </div>
               </template>
               <div v-for="(m, i) in aiMessages" :key="i" class="ai-msg" :class="m.role">
@@ -4735,12 +5053,29 @@ onBeforeRouteLeave(async () => {
                   <span v-if="aiStreaming && i === aiMessages.length - 1" class="ai-cursor">▍</span>
                 </div>
                 <div v-else class="ai-bubble">{{ m.content }}</div>
-                <button
+                <div
                   v-if="m.role === 'assistant' && m.complete !== false && m.content.trim() && (!aiStreaming || i !== aiMessages.length - 1)"
-                  type="button"
-                  class="btn btn-sm ai-save-note"
-                  @click="saveAiReplyToBookNote(m.content)"
-                >{{ settings.language === 'en' ? 'Save to book notes' : '存入本书笔记' }}</button>
+                  class="ai-reply-actions"
+                >
+                  <button
+                    v-for="cite in (aiCitationsByMsg[i] || [])"
+                    :key="cite.ref"
+                    type="button"
+                    class="btn btn-sm ai-cite-jump"
+                    :title="cite.excerpt"
+                    @click="jumpToEvidenceLocator(cite.locator)"
+                  >[{{ cite.ref }}]</button>
+                  <button
+                    type="button"
+                    class="btn btn-sm ai-save-note"
+                    @click="saveAiReplyToBookNote(m.content)"
+                  >{{ settings.language === 'en' ? 'Save to book notes' : '存入本书笔记' }}</button>
+                  <button
+                    type="button"
+                    class="btn btn-sm ai-save-note"
+                    @click="saveAiReplyToArtifact(m.content)"
+                  >{{ settings.language === 'en' ? 'Save AI card' : '存为 AI 卡片' }}</button>
+                </div>
                 <p v-if="m.role === 'assistant' && m.complete === false && (!aiStreaming || i !== aiMessages.length - 1)" class="analysis-scope">{{ t('ai.incompleteReply') }}</p>
               </div>
             </div>
@@ -4758,6 +5093,7 @@ onBeforeRouteLeave(async () => {
               />
               <button v-if="aiStreaming" class="btn btn-sm" @click="stopAi">{{ t('common.stop') }}</button>
               <button v-else class="btn btn-sm btn-primary" :disabled="!aiInput.trim()" @click="sendAi()">{{ t('ai.send') }}</button>
+              <button v-if="!aiStreaming && aiInput.trim()" type="button" class="btn btn-sm" @click="queueCurrentOfflineQuestion">{{ settings.language === 'en' ? 'Queue' : '待问' }}</button>
             </div>
             <button v-if="aiMessages.length" class="btn btn-sm ai-clear" @click="clearAi">{{ t('ai.clear') }}</button>
           </template>
@@ -4792,6 +5128,17 @@ onBeforeRouteLeave(async () => {
           </div>
           <button class="btn btn-sm" style="margin-top: 8px" @click="closeSearch">{{ t('reader.clearAndClose') }}</button>
         </template>
+      </aside>
+      <aside v-if="panel === 'none' && epubMarginOpen && wideReaderViewport" class="panel card dj-docked-panel">
+        <EditorialMarginColumn
+          :book-id="bookId"
+          :book-title="meta?.title || ''"
+          :page-key="`epub-s${currentSectionPos.index}-p${currentSectionPos.screen}`"
+          :annotations="annotations"
+          :language="settings.language === 'en' ? 'en' : 'zh'"
+          @close="epubMarginOpen = false"
+          @jump="cfi => { recordJumpOrigin(); void view?.goTo(cfi).catch(() => {}) }"
+        />
       </aside>
       <aside v-if="panel === 'none' && dj.outlineOpen.value && wideReaderViewport" class="panel card dj-docked-panel">
         <div class="dj-docked-bar">
@@ -4964,6 +5311,7 @@ onBeforeRouteLeave(async () => {
       :legacy-page-key="`epub-${pageInfo?.current ?? 1}`"
       v-model:enabled="scribbleEnabled"
       :modal-open="anyOverlayOpen() || !!selection"
+      @semantic-gesture="handleEpubSemanticGesture"
     />
 
     <!-- 伴读: 首次同意 / 解释卡 / 章首要义 / 脉络 / 速读 / 状态 -->
@@ -4975,14 +5323,13 @@ onBeforeRouteLeave(async () => {
     <PagewiseCompanionSkim v-if="dj.skimOpen.value" :dj="dj" />
     <PagewiseCompanionStatus :dj="dj" @open-settings="router.push('/settings')" />
 
-    <!-- E-Ink 脚注内联浮卡 (零动画、2dp 实线框) -->
-    <div v-if="epubFootnote" class="epub-footnote-pop card" role="dialog" :aria-label="settings.language === 'en' ? 'Footnote' : '脚注'">
-      <p class="epub-footnote-text">{{ epubFootnote.text }}</p>
-      <div class="pop-actions">
-        <button type="button" class="btn btn-sm" @click="jumpToFootnoteSource">{{ settings.language === 'en' ? 'Go to note' : '跳转原文' }}</button>
-        <button type="button" class="btn btn-sm btn-primary" @click="epubFootnote = null">{{ t('common.close') }}</button>
-      </div>
-    </div>
+    <!-- E-Ink 脚注内联浮卡 (支持同文件与跨文件注释解析) -->
+    <FootnoteCitationPopover
+      :footnote="activeFootnotePopover"
+      :language="settings.language === 'en' ? 'en' : 'zh'"
+      @jump="jumpToFootnoteSource"
+      @close="closeActiveFootnote"
+    />
 
     <!-- E-Ink 插图 / 表格缩放模态框 -->
     <div v-if="epubMediaModal" class="epub-media-mask" role="dialog" aria-modal="true" :aria-label="settings.language === 'en' ? 'Media preview' : '图表缩放预览'" @click.self="epubMediaModal = null">
@@ -6102,6 +6449,73 @@ onBeforeRouteLeave(async () => {
   border: 2px solid var(--border-strong);
   background: var(--card);
   color: var(--text);
+}
+.bilingual-squeeze-banner {
+  position: relative;
+  z-index: 12;
+  padding: 4px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text-2);
+  text-align: center;
+}
+.catchup-strip {
+  position: relative;
+  z-index: 13;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--text);
+}
+.catchup-strip-btn {
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  min-height: 40px;
+  text-align: left;
+  cursor: pointer;
+}
+.catchup-strip-body {
+  width: 100%;
+  margin: 4px 0 2px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.ai-cite-jump {
+  font-weight: 700;
+  border: 1px solid var(--border-strong);
+}
+.reader-ai-privacy-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.reader-privacy-pill {
+  align-self: flex-start;
+  min-height: 36px;
+  border: 2px solid var(--border-strong);
+  font-weight: 700;
+}
+.reader-privacy-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ai-reply-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
 }
 .epub-footnote-text {
   margin: 0 0 12px;

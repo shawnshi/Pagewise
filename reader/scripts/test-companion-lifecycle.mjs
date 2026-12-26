@@ -7,6 +7,7 @@ import vm from 'node:vm'
 import * as vue from 'vue'
 import ts from 'typescript'
 import * as companionCompatibility from '../src/services/PagewiseCompanion/compatibility.ts'
+import * as aiPrivacyFence from '../src/services/aiPrivacyFence.ts'
 import { isSelectableAiProvider } from '../src/services/aiProviders.ts'
 
 const source = process.env.COMPANION_COMPOSABLE_SOURCE
@@ -33,6 +34,7 @@ const level = load(readFileSync(new URL('../src/services/PagewiseCompanion/level
 function fixture(t, initial = {}) {
   const settings = vue.reactive({
     language: 'zh', aiProvider: 'deepseek', aiBaseUrl: 'https://synthetic.invalid/v1', aiApiKey: 'synthetic-key', aiModel: 'synthetic',
+    aiPrivacyDefault: 'L3', aiPrivacyPerBook: {},
     pagewiseCompanion: {
       level: 'smart', enabled: true, consentAll: true, perBook: {}, channel: 'own',
       density: 'normal', kinds: { key: true, term: true, note: true }, fiction: {},
@@ -63,6 +65,8 @@ function fixture(t, initial = {}) {
     '../i18n': { t: key => key },
     '../services/toast': { toast: () => {} },
     '../services/ai': { aiConfigured: () => isSelectableAiProvider(settings.aiProvider) && !!settings.aiApiKey && !!settings.aiBaseUrl && !!settings.aiModel },
+    '../services/aiPrivacyFence.ts': aiPrivacyFence,
+    '../services/einkStreamAggregator': { EinkStreamAggregator: class { push() {} complete() {} abort() {} } },
     '../services/PagewiseCompanion/engine': { PagewiseCompanion: Engine },
     '../services/PagewiseCompanion/client': {
       streamPagewiseCompanion(request, channel, onItem, signal) {

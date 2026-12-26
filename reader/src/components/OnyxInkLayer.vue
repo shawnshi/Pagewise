@@ -25,6 +25,7 @@ import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRe
 import { t } from '../i18n'
 import { onyxEpd } from '../services/onyxEpd'
 import { toast } from '../services/toast'
+import { classifySemanticGesture, type SemanticGestureResult } from '../services/semanticInk'
 import {
   decimateStrokePoints,
   eraseIntersectingStrokes,
@@ -57,6 +58,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'update:enabled', val: boolean): void
+  (e: 'semantic-gesture', payload: { gesture: SemanticGestureResult; cssRect: OnyxCssRect }): void
 }>()
 
 const sharedBrushState = ((globalThis as { __pagewiseOnyxBrush?: { tool: OnyxBrushTool; width: number } }).__pagewiseOnyxBrush ??= {
@@ -79,6 +81,7 @@ const confirmClear = ref(false)
 const erasingIds = shallowRef<Set<string>>(new Set())
 const penDetected = ref(false)
 const barrelErasing = ref(false)
+const sideButtonSemantic = ref(false)
 const nativeScribbleActive = ref(false)
 const STROKE_WIDTH_PRESETS = [2, 3.5, 6] as const
 const MARKER_WIDTH_PRESETS = [8, 14, 22] as const
@@ -282,6 +285,8 @@ function commitPoints(rawPoints: OnyxTouchPointCss[], kind: 'stroke' | 'erase', 
     return
   }
 
+  if (tool.value === 'semantic') return
+
   const decimatedPoints = decimateStrokePoints(normPoints, 0.0015)
   const baseWidth = widthOverride ?? strokeWidth.value
   const meanP = decimatedPoints.reduce((acc, p) => acc + p.p, 0) / decimatedPoints.length
@@ -411,8 +416,10 @@ function onPointerDown(e: PointerEvent) {
   // 开启手写模式后严格屏蔽单指触控落墨，防止手指误触产生杂线
   if (e.pointerType === 'touch') return
   e.stopPropagation()
-  const isBarrelErase = e.pointerType === 'eraser' || e.button === 5 || (e.buttons & 2) !== 0 || (e.buttons & 32) !== 0
-  if (e.pointerType === 'pen' && onyxScribble.isNativeActive() && tool.value !== 'eraser' && !isBarrelErase) {
+  const isBarrelErase = e.pointerType === 'eraser' || e.button === 5 || (e.buttons & 32) !== 0
+  const isSideButtonSemantic = e.pointerType === 'pen' && (e.buttons & 2) !== 0
+  const isSemanticGesture = tool.value === 'semantic' || isSideButtonSemantic
+  if (e.pointerType === 'pen' && onyxScribble.isNativeActive() && tool.value !== 'eraser' && !isBarrelErase && !isSemanticGesture) {
     return
   }
   clearTimeout(regalTimer)
@@ -422,6 +429,7 @@ function onPointerDown(e: PointerEvent) {
     onyxEpd.exitFastModeNow()
   }
   barrelErasing.value = isBarrelErase
+  sideButtonSemantic.value = isSideButtonSemantic
   webFastModeActive = true
   onyxEpd.enterFastMode(tool.value === 'eraser' || isBarrelErase ? 'scribble-erase' : 'ink', 'a2')
   drawingPointerId.value = e.pointerId
@@ -480,14 +488,30 @@ function onPointerUp(e: PointerEvent) {
   drawingPointerId.value = null
   const pts = activePoints.splice(0)
   const eraseGesture = tool.value === 'eraser' || barrelErasing.value
+  const semanticGesture = tool.value === 'semantic' || sideButtonSemantic.value
   barrelErasing.value = false
+  sideButtonSemantic.value = false
   hasActiveDraft.value = false
   resetDraftPath()
+  const rect = cachedGestureRect ?? currentLimitRect()
   cachedGestureRect = null
   erasingIds.value = new Set()
   if (webFastModeActive) {
     webFastModeActive = false
     onyxEpd.exitFastModeNow()
+  }
+  if (semanticGesture && !eraseGesture) {
+    onyxEpd.clearScribbleRawOverlay()
+    if (rect && pts.length) {
+      const normPoints = normalizePointsToRect(pts, rect)
+      const gesture = classifySemanticGesture(normPoints)
+      if (gesture.kind !== 'none') {
+        onyxEpd.pulsePressRect(containerRef.value, 'a2')
+        emit('semantic-gesture', { gesture, cssRect: rect })
+      }
+    }
+    scheduleRegalRepaint()
+    return
   }
   commitPoints(pts, eraseGesture ? 'erase' : 'stroke')
 }
@@ -664,6 +688,18 @@ onBeforeUnmount(() => {
         @click="selectTool('eraser')"
       >
         {{ t('reader.scribbleEraser') }}
+      </button>
+      <button
+        type="button"
+        class="onyx-ink-btn"
+        :class="{ active: tool === 'semantic' }"
+        :aria-pressed="tool === 'semantic'"
+        data-testid="ink-tool-semantic"
+        aria-label="语义笔"
+        title="语义笔（圈选 / 页边? / 竖括号 / 波浪线）"
+        @click="selectTool('semantic')"
+      >
+        ✦
       </button>
       <div class="onyx-ink-widths" role="group" aria-label="笔触粗细">
         <button

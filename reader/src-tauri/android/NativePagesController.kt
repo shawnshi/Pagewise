@@ -1153,6 +1153,11 @@ internal class NativePagesController(
                 val actions =
                     (if (page in listOf("library", "reading")) libraryPanel?.menuActions().orEmpty() else emptyList()) +
                         (if (page == "annotations") activeNotesMenuActions else emptyList()) +
+                        listOf(
+                            label("全库知识搜") to ::openKnowledgeSearchSheet,
+                            label("跨书思辨矩阵") to ::openCrossBookDialecticsSheet,
+                            label("每日 3 卡复盘") to ::openDailyRecallSheet,
+                        ) +
                         listOf(label("刷新") to { refresh() }) +
                         listOf(label("核对未保存设置 / 恢复") to ::showSettingsRecovery) +
                         pages.map { (key, title) -> label(title) to { navigate(pathFor(key)) } }
@@ -1604,6 +1609,56 @@ internal class NativePagesController(
             )
         libraryPanel = panel
         libraryNoticeHost?.addView(panel.notice)
+        if (page == "reading") {
+            val recallBar =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(48)
+                    background = NativeUi.hairlineShape(activity, this@NativePagesController.background, true)
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { openDailyRecallSheet() }
+                }
+            val recallLabel =
+                TextView(activity).apply {
+                    text = tr("每日 3 卡记忆复盘", "Daily 3-Card Recall")
+                    textSize = 13.5f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(this@NativePagesController.foreground)
+                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                }
+            val recallBadge =
+                TextView(activity).apply {
+                    text = tr("点击开始", "Open")
+                    textSize = 12.5f
+                    setTextColor(NativeUi.secondary(this@NativePagesController.background))
+                }
+            recallBar.addView(recallLabel)
+            recallBar.addView(recallBadge)
+            body.addView(
+                recallBar,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(8)
+                },
+            )
+            request(
+                "library.srsCardListDue",
+                JSONObject().put("limit", 3).put("seedIfEmpty", true),
+            ) { res, err ->
+                activity.runOnUiThread {
+                    if (disposed || owner != generation || page != "reading" || err != null || res == null) return@runOnUiThread
+                    val dueCount = res.optInt("totalDue", 0)
+                    recallBadge.text =
+                        if (dueCount > 0) {
+                            tr("待复习 $dueCount 张", "$dueCount due")
+                        } else {
+                            tr("今日已清空", "All caught up")
+                        }
+                }
+            }
+        }
         body.addView(panel.render())
     }
 
@@ -2795,6 +2850,9 @@ internal class NativePagesController(
         fileActions.addView(NativeUi.outlinedActionButton(activity, label("编辑书目信息"), foreground, background) { editBook(book) })
         fileActions.addView(NativeUi.outlinedActionButton(activity, label("补全元数据"), foreground, background) { completeBookMetadata(book) })
         fileActions.addView(NativeUi.outlinedActionButton(activity, label("前情提要"), foreground, background) { showBookCatchup(book) })
+        fileActions.addView(NativeUi.outlinedActionButton(activity, label("AI 综述"), foreground, background) { openBookAiSummarySheet(book) })
+        fileActions.addView(NativeUi.outlinedActionButton(activity, label("双声道导读"), foreground, background) { openAudioBriefingSheet(book) })
+        fileActions.addView(NativeUi.outlinedActionButton(activity, label("学术导出"), foreground, background) { openAcademicExportSheet(book.getString("id"), book.optString("title")) })
         if (book.isNull("sourceRef")) {
             fileActions.addView(
                 button("移除书目") { removeBook(book) }.apply {
@@ -3900,16 +3958,23 @@ internal class NativePagesController(
             updateNotesSummary(owner, resolvedBookTitle, totalRecords)
             activeNotesMenuActions =
                 if (items.length() > 0) {
-                    listOf(
-                        label("导出读书笔记") to {
-                            exportProgressView.visibility = View.VISIBLE
-                            collectAnnotationsForExport(bookId, exportProgressView) { allItems -> exportNotesMarkdownDialog(bookId, allItems) }
-                        },
-                        label("跨书对比预览") to {
-                            exportProgressView.visibility = View.VISIBLE
-                            collectAnnotationsForExport(bookId, exportProgressView) { allItems -> showCrossBookMatrixDialog(allItems) }
-                        },
-                    )
+                    buildList {
+                        add(
+                            label("导出读书笔记") to {
+                                exportProgressView.visibility = View.VISIBLE
+                                collectAnnotationsForExport(bookId, exportProgressView) { allItems -> exportNotesMarkdownDialog(bookId, allItems) }
+                            },
+                        )
+                        add(
+                            label("跨书对比预览") to {
+                                exportProgressView.visibility = View.VISIBLE
+                                collectAnnotationsForExport(bookId, exportProgressView) { allItems -> showCrossBookMatrixDialog(allItems) }
+                            },
+                        )
+                        if (bookId.isNotEmpty()) {
+                            add(label("学术导出") to { openAcademicExportSheet(bookId, resolvedBookTitle) })
+                        }
+                    }
                 } else {
                     emptyList()
                 }
@@ -4964,6 +5029,193 @@ internal class NativePagesController(
     private val dateTimeFormatter = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
 
     private fun day(calendar: Calendar) = dayFormatter.get()!!.format(calendar.time)
+
+    private fun knowledgeSheet(): NativeKnowledgeSheet =
+        NativeKnowledgeSheet(
+            activity = activity,
+            fgColor = foreground,
+            bgColor = background,
+            isEnglish = preferences.optString("language") == "en",
+            onDismissed = { (activity as? MainActivity)?.repaintManagementNow("regal") },
+        )
+
+    private fun openKnowledgeSearchSheet() {
+        val owner = generation
+        knowledgeSheet().openKnowledgeSearch(
+            search = { query, callback ->
+                request(
+                    "library.searchKnowledge",
+                    JSONObject().put("query", query).put("limitPerGroup", 8),
+                ) { result, error ->
+                    activity.runOnUiThread {
+                        if (disposed || owner != generation) return@runOnUiThread
+                        callback(result, error)
+                    }
+                }
+            },
+            onOpenBook = { bookId ->
+                navigate("/book/${android.net.Uri.encode(bookId)}")
+            },
+            onOpenLocator = { bookId, locator ->
+                request("library.book", JSONObject().put("id", bookId)) { result, error ->
+                    activity.runOnUiThread {
+                        if (disposed || error != null || result == null) {
+                            navigate("/book/${android.net.Uri.encode(bookId)}")
+                            return@runOnUiThread
+                        }
+                        val bookJson = result.optJSONObject("book") ?: result
+                        openReader(bookJson, cfi = locator)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun openBookAiSummarySheet(book: JSONObject) {
+        val owner = generation
+        val bookId = book.getString("id")
+        val title = book.optString("title")
+        knowledgeSheet().openBookAiSummary(
+            bookTitle = title,
+            loadCatchUp = { callback ->
+                request("action.readingManagerCatchUp", JSONObject().put("bookId", bookId)) { res, err ->
+                    activity.runOnUiThread {
+                        if (disposed || owner != generation) return@runOnUiThread
+                        if (err != null) callback(null, err)
+                        else if (res?.optBoolean("ok") == false) callback(null, res.optString("code", "operation_failed"))
+                        else callback(res, null)
+                    }
+                }
+            },
+            loadSynthesis = { callback ->
+                request("action.readingManagerSynthesis", JSONObject().put("bookId", bookId)) { res, err ->
+                    activity.runOnUiThread {
+                        if (disposed || owner != generation) return@runOnUiThread
+                        if (err != null) callback(null, err)
+                        else if (res?.optBoolean("ok") == false) callback(null, res.optString("code", "operation_failed"))
+                        else callback(res, null)
+                    }
+                }
+            },
+            onOpenExport = { openAcademicExportSheet(bookId, title) },
+        )
+    }
+
+    private fun openAcademicExportSheet(
+        bookId: String,
+        bookTitle: String,
+    ) {
+        val owner = generation
+        knowledgeSheet().openAcademicExportChooser(bookTitle) { format, callback ->
+            request(
+                "action.academicExportBook",
+                JSONObject().put("bookId", bookId).put("format", format),
+            ) { res, err ->
+                activity.runOnUiThread {
+                    if (disposed || owner != generation) return@runOnUiThread
+                    if (err != null) callback(null, err)
+                    else if (res?.optBoolean("ok") == false && !res.optBoolean("cancelled")) callback(null, res.optString("code", "operation_failed"))
+                    else callback(res, null)
+                }
+            }
+        }
+    }
+
+    private fun openCrossBookDialecticsSheet() {
+        val owner = generation
+        knowledgeSheet().openCrossBookDialectics(
+            runMatrix = { topic, callback ->
+                request(
+                    "action.crossBookDialecticalMatrix",
+                    JSONObject().put("topic", topic),
+                ) { res, err ->
+                    activity.runOnUiThread {
+                        if (disposed || owner != generation) return@runOnUiThread
+                        if (err != null) callback(null, err)
+                        else if (res?.optBoolean("ok") == false) callback(null, res.optString("code", "operation_failed"))
+                        else callback(res, null)
+                    }
+                }
+            },
+            onOpenBook = { bookId ->
+                navigate("/book/${android.net.Uri.encode(bookId)}")
+            },
+            onOpenLocator = { bookId, locator ->
+                request("library.book", JSONObject().put("id", bookId)) { result, error ->
+                    activity.runOnUiThread {
+                        if (disposed || error != null || result == null) {
+                            navigate("/book/${android.net.Uri.encode(bookId)}")
+                            return@runOnUiThread
+                        }
+                        val bookJson = result.optJSONObject("book") ?: result
+                        openReader(bookJson, cfi = locator)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun openAudioBriefingSheet(book: JSONObject) {
+        val owner = generation
+        val bookId = book.getString("id")
+        val title = book.optString("title")
+        knowledgeSheet().openAudioBriefing(title) { play, callback ->
+            request(
+                "action.audioBriefingGenerate",
+                JSONObject().put("bookId", bookId).put("mode", "chapter").put("play", play),
+            ) { res, err ->
+                activity.runOnUiThread {
+                    if (disposed || owner != generation) return@runOnUiThread
+                    if (err != null) callback(null, err)
+                    else if (res?.optBoolean("ok") == false) callback(null, res.optString("code", "operation_failed"))
+                    else callback(res, null)
+                }
+            }
+        }
+    }
+
+    private fun openDailyRecallSheet() {
+        val owner = generation
+        knowledgeSheet().openDailyRecallDeck(
+            loadDue = { callback ->
+                request(
+                    "library.srsCardListDue",
+                    JSONObject().put("limit", 3).put("seedIfEmpty", true),
+                ) { res, err ->
+                    activity.runOnUiThread {
+                        if (disposed || owner != generation) return@runOnUiThread
+                        if (err != null) callback(null, err)
+                        else callback(res, null)
+                    }
+                }
+            },
+            submitReview = { cardId, rating, callback ->
+                request(
+                    "library.srsCardReview",
+                    JSONObject().put("id", cardId).put("rating", rating),
+                ) { res, err ->
+                    activity.runOnUiThread {
+                        if (disposed || owner != generation) return@runOnUiThread
+                        if (err != null) callback(null, err)
+                        else if (res?.optBoolean("ok") == false) callback(null, res.optString("code", "operation_failed"))
+                        else callback(res, null)
+                    }
+                }
+            },
+            onOpenLocator = { bookId, locator ->
+                request("library.book", JSONObject().put("id", bookId)) { result, error ->
+                    activity.runOnUiThread {
+                        if (disposed || error != null || result == null) {
+                            navigate("/book/${android.net.Uri.encode(bookId)}")
+                            return@runOnUiThread
+                        }
+                        val bookJson = result.optJSONObject("book") ?: result
+                        openReader(bookJson, cfi = locator)
+                    }
+                }
+            },
+        )
+    }
 
     private fun dateTime(ms: Long) =
         if (ms <= 0) {

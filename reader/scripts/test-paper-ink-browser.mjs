@@ -34,7 +34,10 @@ function pdf() {
 before(async () => {
   await mkdir(artifacts, { recursive: true })
   server = await createServer({ root: resolve(import.meta.dirname, '..'), configLoader: 'runner', logLevel: 'error', server: { host: '127.0.0.1', port: 0, fs: { allow: [resolve(import.meta.dirname, '..'), realpathSync(resolve(import.meta.dirname, '../node_modules'))] } } })
-  await server.listen(); origin = `http://127.0.0.1:${server.httpServer.address().port}`
+  await server.listen()
+  await server.warmupRequest('/src/views/ReaderView.vue')
+  await server.waitForRequestsIdle()
+  origin = `http://127.0.0.1:${server.httpServer.address().port}`
   browser = await chromium.launch({ headless: true, ...(process.platform === 'win32' ? { channel: 'msedge' } : {}) })
 })
 after(async () => { await browser?.close(); await server?.close(); await writeFile(resolve(artifacts, 'results.json'), JSON.stringify(report, null, 2) + '\n') })
@@ -53,7 +56,7 @@ async function setup(lang, width) {
   await context.addInitScript(state => { if (!localStorage.getItem('lightread-settings')) localStorage.setItem('lightread-settings', JSON.stringify(state)) }, initial)
   const page = await context.newPage()
   page.on('pageerror', e => report.pageErrors.push(e.message))
-  await page.goto(`${origin}/#/library`)
+  await page.goto(`${origin}/#/library`, { waitUntil: 'load', timeout: 60000 })
   const ids = await page.evaluate(async fixtures => {
     const { getStorage } = await import('/src/storage/index.ts')
     const storage = await getStorage(), ids = {}
@@ -64,7 +67,7 @@ async function setup(lang, width) {
 }
 async function openEpub(f) {
   await f.page.goto(`${origin}/#/read/${f.ids.epub}`)
-  await f.page.waitForFunction(() => { const v = document.querySelector('.reader')?.__vueParentComponent?.setupState; return v && !v.loading && v.view?.renderer?.getContents?.()[0]?.doc?.getElementById('p0') }, undefined, { timeout: 30000 })
+  await f.page.waitForFunction(() => { const v = document.querySelector('.reader')?.__vueParentComponent?.setupState; return v && !v.loading && v.view?.renderer?.getContents?.()[0]?.doc?.getElementById('p0') }, undefined, { timeout: 60000 })
   assert.equal(await f.page.evaluate(() => document.querySelector('.reader').__vueParentComponent.setupState.error), '')
 }
 async function theme(page, name) {
@@ -93,12 +96,12 @@ test('real EPUB: bilingual day/night surfaces, overlapping annotations, panel ca
       await openEpub(f); await addEpubMarks(page)
       for (const mode of ['light', 'dark']) {
         await theme(page, mode)
-        await page.waitForFunction(mode => { const v = document.querySelector('.reader').__vueParentComponent.setupState, doc = v.view.renderer.getContents()[0].doc; return doc.defaultView.getComputedStyle(doc.getElementById('p0')).color === (mode === 'dark' ? 'rgb(255, 255, 255)' : 'rgb(0, 0, 0)') }, mode)
+        await page.waitForFunction(mode => { const v = document.querySelector('.reader').__vueParentComponent.setupState, doc = v.view.renderer.getContents()[0].doc; return doc.defaultView.getComputedStyle(doc.getElementById('p0')).color === (mode === 'dark' ? 'rgb(234, 234, 234)' : 'rgb(0, 0, 0)') }, mode)
         const snapshot = await readerState(page)
-        assert.equal(snapshot.bg, mode === 'dark' ? '#000000' : '#ffffff')
-        assert.equal(snapshot.uiText, mode === 'dark' ? '#ffffff' : '#000000')
+        assert.equal(snapshot.bg, mode === 'dark' ? '#181818' : '#ffffff')
+        assert.equal(snapshot.uiText, mode === 'dark' ? '#eaeaea' : '#000000')
         assert.equal(snapshot.globalBg, snapshot.bg)
-        assert.equal(snapshot.muted, mode === 'dark' ? '#bbbbbb' : '#555555')
+        assert.equal(snapshot.muted, mode === 'dark' ? '#aaaaaa' : '#555555')
         assert.equal(snapshot.highlightCount, 4); assert.equal(snapshot.filledMarks, 0); assert.equal(snapshot.dim, false); assert.equal(snapshot.overflow, false)
         assert.equal(snapshot.link, snapshot.fg); assert.match(snapshot.linkDecoration, /underline/)
         const before = await page.evaluate(() => JSON.stringify(document.querySelector('.reader').__vueParentComponent.setupState.settings.reader))
@@ -107,7 +110,7 @@ test('real EPUB: bilingual day/night surfaces, overlapping annotations, panel ca
         assert.equal(await page.locator('.theme-btn').count(), 5)
         assert.ok((await page.locator('.theme-btn[aria-pressed="true"]').innerText()).includes('✓'))
         assert.equal(await page.locator('.settings-pop [data-section="color"] input[type="range"]').isDisabled(), true)
-        assert.equal(await page.locator('.settings-pop').evaluate(e => getComputedStyle(e).backgroundColor), mode === 'dark' ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)')
+        assert.equal(await page.locator('.settings-pop').evaluate(e => getComputedStyle(e).backgroundColor), mode === 'dark' ? 'rgb(24, 24, 24)' : 'rgb(255, 255, 255)')
         await page.locator('.theme-btn').nth(mode === 'dark' ? 0 : 3).click()
         await page.locator('.tp-close').click()
         assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('.reader').__vueParentComponent.setupState.settings.reader)), before)
@@ -116,7 +119,7 @@ test('real EPUB: bilingual day/night surfaces, overlapping annotations, panel ca
         assert.equal(await page.locator('.panel .anno-dot').count(), 4)
         assert.equal(new Set(await page.locator('.panel .anno-dot').allTextContents()).size, 4)
         assert.ok(await page.locator('.panel .anno-dot').evaluateAll(nodes => nodes.every(e => getComputedStyle(e).borderRadius === '4px' && e.scrollWidth <= e.clientWidth + 1)))
-        assert.equal(await page.locator('.panel').evaluate(e => getComputedStyle(e).backgroundColor), mode === 'dark' ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)')
+        assert.equal(await page.locator('.panel').evaluate(e => getComputedStyle(e).backgroundColor), mode === 'dark' ? 'rgb(24, 24, 24)' : 'rgb(255, 255, 255)')
         await page.screenshot({ path: resolve(artifacts, `${lang}-${width}-${mode}.png`) })
         await page.evaluate(() => document.querySelector('.reader').__vueParentComponent.setupState.closeOverlays())
         report.cases.push({ lang, width, mode, ...snapshot, typographyCancelPreserved: true, annotationsPanelLabels: 4 })
@@ -149,7 +152,7 @@ test('real PDF: original page pixels retained, monochrome line marks and reflow 
     for (const mode of ['light', 'dark']) {
       await theme(page, mode)
       const actual = await page.evaluate(() => { const root = document.querySelector('.paper'), canvas = document.querySelector('.p-canvas canvas'), s = getComputedStyle(root), h = getComputedStyle(document.querySelector('.p-hl-rect')); return { bg: s.getPropertyValue('--bg').trim(), borderStyles: Array.from(document.querySelectorAll('.p-hl-rect')).map(e => getComputedStyle(e).borderBottomStyle), markBackground: h.backgroundColor, markOpacity: h.opacity, canvasFilter: getComputedStyle(canvas).filter, whitePixel: Array.from(canvas.getContext('2d').getImageData(10, 10, 1, 1).data), reflow: root.__vueParentComponent.setupState.reflowStyle } })
-      assert.equal(actual.bg, mode === 'dark' ? '#000000' : '#ffffff')
+      assert.equal(actual.bg, mode === 'dark' ? '#181818' : '#ffffff')
       assert.equal(actual.markBackground, 'rgba(0, 0, 0, 0)'); assert.equal(actual.markOpacity, '1'); assert.equal(actual.canvasFilter, 'none')
       assert.deepEqual(actual.whitePixel, [255, 255, 255, 255]); assert.equal(new Set(actual.borderStyles).size, 4)
       assert.equal(actual.reflow['--reflow-bg'], actual.bg)
@@ -158,7 +161,7 @@ test('real PDF: original page pixels retained, monochrome line marks and reflow 
     }
     await page.evaluate(async () => document.querySelector('.paper').__vueParentComponent.setupState.switchPdfLayout('reflow'))
     await page.locator('.reflow-article').waitFor()
-    assert.equal(await page.locator('.reflow-scroll').evaluate(e => getComputedStyle(e).backgroundColor), 'rgb(0, 0, 0)')
+    assert.equal(await page.locator('.reflow-scroll').evaluate(e => getComputedStyle(e).backgroundColor), 'rgb(24, 24, 24)')
     assert.deepEqual(report.pageErrors, [])
   } finally { await f.context.close() }
 })

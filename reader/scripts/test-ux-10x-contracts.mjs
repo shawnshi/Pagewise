@@ -135,6 +135,12 @@ test('Phase D (Settings & Stats 10x + Recovery Fix): eliminate conflict/nav dead
   const pluginKt = read('src-tauri/android/NativePagesPlugin.kt')
   assert.ok(pluginKt.includes('"navigateBlocked"'), 'NativePagesPlugin.kt must route navigateBlocked')
 
+  const nativePagesRs = read('src-tauri/src/native_pages.rs')
+  assert.ok(nativePagesRs.includes('"navigateBlocked"'), 'native_pages.rs must allow navigateBlocked IPC action')
+
+  const vaultKt = read('src-tauri/android/NativeCredentialVault.kt')
+  assert.ok(vaultKt.includes('copy.remove(KEY_VERSION_MARKER)'), 'NativeCredentialVault.kt must strip aiVaultVersion from hydrated runtime JSON')
+
   const hostKt = read('src-tauri/android/NativeManagementHost.kt')
   assert.ok(hostKt.includes('fun navigateBlocked('), 'NativeManagementHost.kt must forward navigateBlocked')
 

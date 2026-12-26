@@ -47,7 +47,7 @@ pub async fn native_page(
     if !payload.is_object()
         || !matches!(
             action.as_str(),
-            "ready" | "show" | "hide" | "reply" | "visibilityTicket"
+            "ready" | "show" | "hide" | "reply" | "visibilityTicket" | "navigateBlocked"
         )
     {
         return Err(error("invalid_payload"));
@@ -75,7 +75,18 @@ pub async fn native_library_command(
 ) -> Result<String, NativeStateError> {
     if !matches!(
         command.as_str(),
-        "searchKnowledge" | "aiArtifactList" | "aiArtifactSave" | "aiArtifactDelete"
+        "searchKnowledge"
+            | "aiArtifactList"
+            | "aiArtifactSave"
+            | "aiArtifactDelete"
+            | "aiQueueEnqueue"
+            | "aiQueueList"
+            | "aiQueueUpdate"
+            | "aiQueueDelete"
+            | "srsCardListDue"
+            | "srsCardUpsert"
+            | "srsCardReview"
+            | "srsCardDelete"
     ) {
         return Err(error("unsupported_command"));
     }

@@ -4,17 +4,22 @@ import { createPinia, setActivePinia } from 'pinia'
 import { AI_PROVIDERS, AI_MODEL_CATALOG_VERIFIED_AT, aiModelOptions, compatibleChatBody, normalizeAiProfiles, providerById } from '../src/services/aiProviders.ts'
 import { useSettings } from '../src/stores/settings.ts'
 
-const latest = { deepseek: 'deepseek-flash', openai: 'gpt-6.1-sol', gemini: 'gemini-4-argon', openrouter: 'openai/gpt-6.1-sol' }
+const latest = { deepseek: 'deepseek-flash', openai: 'gpt-6.1-sol', gemini: 'gemini-4-argon', openrouter: 'openai/gpt-6.1-sol', lan: 'qwen3:8b' }
 
-test('exactly four own-key services expose verified model defaults and dropdown choices', () => {
+test('four cloud own-key services plus local LAN preset expose verified model defaults', () => {
   assert.deepEqual(AI_PROVIDERS.map(p => p.id), Object.keys(latest))
   assert.equal(AI_MODEL_CATALOG_VERIFIED_AT, '2026-10-20')
   for (const p of AI_PROVIDERS) {
     assert.equal(p.defaultModel, latest[p.id])
-    assert.equal(p.needsKey, true)
     assert.ok(p.models.some(model => model.id === p.defaultModel))
     assert.equal(new Set(p.models.map(model => model.id)).size, p.models.length)
-    assert.ok(p.baseUrl.startsWith('https://'))
+    if (p.id === 'lan') {
+      assert.equal(p.needsKey, false)
+      assert.equal(p.baseUrl, 'http://127.0.0.1:11434/v1')
+    } else {
+      assert.equal(p.needsKey, true)
+      assert.ok(p.baseUrl.startsWith('https://'))
+    }
   }
   for (const retired of ['trial', 'custom', 'siliconflow', 'zhipu', 'qwen', 'kimi', 'doubao', 'ollama']) assert.throws(() => providerById(retired), /unknown provider/)
   assert.ok(aiModelOptions('openrouter').some(model => model.id === 'openrouter/auto'))

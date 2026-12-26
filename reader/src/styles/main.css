@@ -767,8 +767,8 @@ input[type='range'] {
   color-scheme: light;
   --bg: #ffffff; --card: #ffffff; --surface-2: #eeeeee; --surface-3: #dddddd;
   --bg-subtle: #eeeeee;
-  --text: #111111; --text-2: #444444; --text-3: #777777;
-  --border: #bbbbbb; --border-strong: #000000; --divider: #bbbbbb;
+  --text: #000000; --text-2: #444444; --text-3: #555555;
+  --border: #777777; --border-strong: #000000; --divider: #bbbbbb;
   --brand: #000000; --brand-hover: #444444; --brand-active: #000000;
   --brand-light: #dddddd; --brand-soft: #eeeeee; --on-brand: #ffffff;
   --danger: #000000; --danger-soft: #eeeeee; --success: #000000; --success-soft: #eeeeee;
@@ -784,8 +784,8 @@ input[type='range'] {
   color-scheme: dark;
   --bg: #181818; --card: #181818; --surface-2: #262626; --surface-3: #333333;
   --bg-subtle: #262626;
-  --text: #eaeaea; --text-2: #cccccc; --text-3: #999999;
-  --border: #555555; --border-strong: #ffffff; --divider: #555555;
+  --text: #eaeaea; --text-2: #cccccc; --text-3: #aaaaaa;
+  --border: #888888; --border-strong: #ffffff; --divider: #555555;
   --brand: #ffffff; --brand-hover: #cccccc; --brand-active: #ffffff;
   --brand-light: #333333; --brand-soft: #262626; --on-brand: #181818;
   --danger: #ffffff; --danger-soft: #262626; --success: #ffffff; --success-soft: #262626;

@@ -11,9 +11,9 @@
  *    归一化为页面相对坐标 `[0..1]`，支持压感笔迹 SVG 渲染、笔尾/轨迹橡皮擦碰撞擦除及本地持久化。
  */
 
-export type OnyxBrushTool = 'fountain' | 'pencil' | 'marker' | 'eraser'
+export type OnyxBrushTool = 'fountain' | 'pencil' | 'marker' | 'eraser' | 'semantic'
 
-export const ONYX_STROKE_STYLE_MAP: Record<Exclude<OnyxBrushTool, 'eraser'>, number> = {
+export const ONYX_STROKE_STYLE_MAP: Record<Exclude<OnyxBrushTool, 'eraser' | 'semantic'>, number> = {
   pencil: 0,
   fountain: 1,
   marker: 2,
@@ -45,7 +45,7 @@ export interface OnyxStrokeAnchor {
 
 export interface OnyxInkStroke {
   id: string
-  tool: Exclude<OnyxBrushTool, 'eraser'>
+  tool: Exclude<OnyxBrushTool, 'eraser' | 'semantic'>
   width: number
   points: OnyxNormPoint[]
   createdAt: number
@@ -708,8 +708,8 @@ class OnyxScribbleService {
       this.nativeActive = false
       return
     }
-    const nativeEnabled = this.enabled && !this.modalSuspended && this.tool !== 'eraser' && Boolean(this.limitRect)
-    const styleCode = this.tool === 'eraser' ? ONYX_STROKE_STYLE_MAP.fountain : ONYX_STROKE_STYLE_MAP[this.tool]
+    const nativeEnabled = this.enabled && !this.modalSuspended && this.tool !== 'eraser' && this.tool !== 'semantic' && Boolean(this.limitRect)
+    const styleCode = (this.tool === 'eraser' || this.tool === 'semantic') ? ONYX_STROKE_STYLE_MAP.fountain : ONYX_STROKE_STYLE_MAP[this.tool]
     const limitJson = this.limitRect ? JSON.stringify(this.limitRect) : ''
     const excludesJson = JSON.stringify(this.excludeRects)
     const syncKey = nativeEnabled

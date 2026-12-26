@@ -16,7 +16,7 @@ test('background sound UI and feature-only playback/download modules are retired
   assert.doesNotMatch(reader, /ambient|AmbientPanel|useAmbient|背景音/)
   assert.match(reader, /<span(?:\s+[^>]*)?>\{\{ t\('tts.title'\) \}\}<\/span>/, 'listening remains available')
   assert.match(reader, /listenPlayer\.fadeOut\(SLEEP_FADE_SECONDS\)/, 'listening sleep timer remains')
-  assert.match(reader, /useReadingTimer\(bookId\)/, 'local reading log remains active')
+  assert.match(reader, /useReadingTimer\(bookId\b/, 'local reading log remains active')
   const typing = await source('../src/services/readingModes/sound.ts')
   assert.match(typing, /AudioContext/, 'typewriter effects retain their own playback engine')
 })

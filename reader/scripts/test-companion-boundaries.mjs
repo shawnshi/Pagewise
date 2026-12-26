@@ -1,12 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { chunkSection, resolveSentence } from '../src/services/PagewiseCompanion/chunker.ts'
 import * as prompt from '../src/services/PagewiseCompanion/prompt.ts'
 import * as protocol from '../src/services/PagewiseCompanion/protocol.ts'
-import worker from '../relay/src/index.js'
 import { compatibleChatBody } from '../src/services/aiProviders.ts'
 
 function client(fetchRemote) {
@@ -78,9 +77,7 @@ test('retired builtin mark/summary channels fail closed without metadata, device
 })
 
 test('own service streams bounded current output without consulting the retired relay', async () => {
-  // Standalone server code is not an application route and is not deployed by this task.
-  const metadata = await worker.fetch(new Request('https://synthetic.invalid/v1/models'), {}, { waitUntil() {} })
-  assert.equal((await metadata.json()).dianjingPromptVersion, prompt.PROMPT_VERSION)
+  assert.equal(existsSync(new URL('../relay', import.meta.url)), false)
   const calls = [], accepted = []
   const runtime = client(async (url, _proxy, init = {}) => {
     calls.push({ url, init })

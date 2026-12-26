@@ -1,15 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { aiConfigured, chatStream, type AiMessage } from '../services/ai'
+import { aiConfigured, buildMultimodalVisionMessages, chatStream, type AiMessage } from '../services/ai'
 import { EinkStreamAggregator } from '../services/einkStreamAggregator'
 import { buildPdfAssistantMessages, PDF_AI_CONTEXT_LIMIT, PDF_AI_QUESTION_LIMIT, PDF_AI_REPLY_LIMIT, PDF_AI_TIMEOUT_MS } from '../services/pdfReadingAssistant'
 import { renderAiMarkdown } from '../services/aiMarkdown'
 import { useSettings } from '../stores/settings'
 import { t } from '../i18n'
+import GroundedStageAssistant from './GroundedStageAssistant.vue'
+import type { ContextIntentChip } from '../services/aiContextChips'
+import { saveAiArtifact } from '../services/aiArtifacts'
+import { knowledgeIndex } from '../services/knowledgeIndex'
+import { formatRetrievedEvidenceBlocks, verifyAndSanitizeCitations, type GroundedEvidenceRef } from '../services/citationGuard'
+import { enqueueOfflineAiTask } from '../services/aiTaskQueue'
 
-const props = defineProps<{ open: boolean; bookTitle: string; bookAuthor?: string; pageNumber: number; sourceText: string; sourceLoading: boolean; sourceError?: string; docked?: boolean }>()
-const emit = defineEmits<{ close: []; saveNote: [payload: { page: number; content: string }] }>()
+const props = defineProps<{ open: boolean; bookId?: string; bookCategory?: string; bookTitle: string; bookAuthor?: string; pageNumber: number; sourceText: string; sourceLoading: boolean; sourceError?: string; docked?: boolean; visionImageUrl?: string; visionPrompt?: string; visionLabel?: string }>()
+const emit = defineEmits<{ close: []; saveNote: [payload: { page: number; content: string }]; jumpPage: [page: number]; clearVision: [] }>()
 const settings = useSettings()
 const configured = computed(() => aiConfigured())
 type Message = { role: 'user' | 'assistant'; content: string; state: 'done' | 'streaming' | 'error' | 'stopped' }
@@ -59,11 +65,54 @@ function onQuestionEnter(event: KeyboardEvent) {
   event.preventDefault()
   void send()
 }
-const quickChips = computed(() => (
-  settings.language === 'en'
-    ? ['Summarize page', 'Break down concepts', 'Bilingual glossary']
-    : ['总结本页要点', '拆解核心概念', '中英术语对照']
-))
+function askIntentChip(chip: ContextIntentChip) {
+  if (streaming.value || props.sourceLoading || !configured.value) return
+  question.value = chip.prompt
+  void send()
+}
+function handleJumpCitation(locator: string) {
+  const m = /^P?(\d+)$/i.exec(locator.trim())
+  if (m) emit('jumpPage', Number(m[1]))
+}
+async function saveReplyCard(content: string) {
+  if (!props.bookId || !content.trim()) return
+  await saveAiArtifact({
+    id: `art-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    bookId: props.bookId,
+    kind: 'qa',
+    title: `${props.bookTitle} · P${syncedPage.value}`,
+    bodyMarkdown: content,
+    citationsJson: JSON.stringify([{ ref: `P${syncedPage.value}`, label: `P${syncedPage.value}`, locator: `P${syncedPage.value}` }]),
+    updatedAt: Date.now(),
+  })
+}
+const retrievedRefs = ref<GroundedEvidenceRef[]>([])
+const pageCitationList = computed<GroundedEvidenceRef[]>(() => {
+  const base: GroundedEvidenceRef[] = [{
+    ref: `P${syncedPage.value}`,
+    chunkId: `${props.bookId || 'pdf'}:p${syncedPage.value}`,
+    label: `P${syncedPage.value}`,
+    chapter: `P${syncedPage.value}`,
+    locator: `P${syncedPage.value}`,
+    excerpt: contextText.value.slice(0, 120),
+    pageNumber: syncedPage.value,
+  }]
+  const seen = new Set(base.map(b => b.ref.toUpperCase()))
+  for (const r of retrievedRefs.value) {
+    if (!seen.has(r.ref.toUpperCase())) {
+      seen.add(r.ref.toUpperCase())
+      base.push(r)
+    }
+  }
+  return base
+})
+const latestDoneReply = computed(() => {
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    const m = messages.value[i]
+    if (m?.role === 'assistant' && m.state === 'done' && m.content.trim()) return m.content
+  }
+  return ''
+})
 const needsContextSync = computed(() => (
   !streaming.value &&
   !props.sourceLoading &&
@@ -80,6 +129,12 @@ function askQuickChip(chip: string) {
   question.value = chip
   void send()
 }
+void askQuickChip
+watch(() => props.visionPrompt, val => {
+  if (val && props.open && !streaming.value) {
+    question.value = val
+  }
+})
 watch(() => [props.pageNumber, props.sourceText] as const, () => {
   if (!streaming.value && messages.value.length === 0) {
     contextText.value = props.sourceText.slice(0, PDF_AI_CONTEXT_LIMIT)
@@ -127,9 +182,20 @@ async function send() {
   if (streaming.value || props.sourceLoading || !props.open) return
   error.value = ''
   if (!configured.value) { error.value = t('ai.pdfNeedConfig'); return }
-  if (!contextText.value.trim()) { error.value = t('ai.pdfNoText'); return }
+  const hasVision = Boolean(props.visionImageUrl)
+  if (!contextText.value.trim() && !hasVision) { error.value = t('ai.pdfNoText'); return }
   const draft = question.value.trim()
   if (!draft) { error.value = t('ai.pdfQuestionRequired'); return }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false && props.bookId) {
+    await enqueueOfflineAiTask({
+      bookId: props.bookId,
+      kind: 'question',
+      payload: { question: draft, page: syncedPage.value },
+    })
+    question.value = ''
+    error.value = settings.language === 'en' ? 'Offline: question queued for later.' : '当前离线：已加入待问队列。'
+    return
+  }
   const history: AiMessage[] = []
   for (let i = 0; i + 1 < messages.value.length; i += 2) {
     const user = messages.value[i], assistant = messages.value[i + 1]
@@ -137,7 +203,35 @@ async function send() {
       history.push({ role: 'user', content: user.content }, { role: 'assistant', content: assistant.content })
     }
   }
-  const request = buildPdfAssistantMessages({ title: props.bookTitle, author: props.bookAuthor, page: props.pageNumber, text: contextText.value, question: draft, history, language: settings.language === 'en' ? 'en' : 'zh' })
+  const hits = props.bookId
+    ? await knowledgeIndex.search({
+      query: draft,
+      bookId: props.bookId,
+      horizon: { maxPageNumber: syncedPage.value },
+      limit: 4,
+    })
+    : []
+  const extraRefs = formatRetrievedEvidenceBlocks(hits, 4)
+  retrievedRefs.value = extraRefs
+  const request = hasVision
+    ? buildMultimodalVisionMessages({
+      bookTitle: props.bookTitle,
+      pageNumber: props.pageNumber,
+      question: draft,
+      imageDataUrl: props.visionImageUrl!,
+      excerpt: contextText.value,
+      language: settings.language === 'en' ? 'en' : 'zh',
+    })
+    : buildPdfAssistantMessages({
+      title: props.bookTitle,
+      author: props.bookAuthor,
+      page: props.pageNumber,
+      text: contextText.value,
+      question: draft,
+      history,
+      language: settings.language === 'en' ? 'en' : 'zh',
+      retrievedChunks: extraRefs,
+    })
   messages.value.push({ role: 'user', content: draft, state: 'done' }, { role: 'assistant', content: '', state: 'streaming' })
   replyIndex = messages.value.length - 1
   pendingText = ''
@@ -148,6 +242,8 @@ async function send() {
   const einkOn = !!settings.readingMode.eink.enabled
   const aggregator = new EinkStreamAggregator({
     einkEnabled: einkOn,
+    mode: 'a2',
+    targetEl: () => messagesEl.value,
     signal: abort.signal,
     onFlush: chunk => {
       if (run !== generation || !props.open) return
@@ -158,7 +254,7 @@ async function send() {
   activeAggregator = aggregator
   timer = window.setTimeout(() => { timedOut = true; abort.abort() }, PDF_AI_TIMEOUT_MS)
   try {
-    for await (const part of chatStream(request, abort.signal)) {
+    for await (const part of chatStream(request, abort.signal, { bookId: props.bookId, scope: 'excerpt' })) {
       if (run !== generation || !props.open) return
       if (pendingText.length + part.length > PDF_AI_REPLY_LIMIT) throw new Error(t('ai.pdfReplyLimit'))
       aggregator.push(part)
@@ -167,7 +263,8 @@ async function send() {
     if (abort.signal.aborted) throw new DOMException('Aborted', 'AbortError')
     aggregator.complete()
     if (!pendingText.trim()) throw new Error(t('ai.emptyReply'))
-    messages.value[index]!.content = pendingText
+    const checked = verifyAndSanitizeCitations(pendingText, pageCitationList.value)
+    messages.value[index]!.content = checked.sanitizedAnswer
     messages.value[index]!.state = 'done'
     if (question.value.trim() === draft) question.value = ''
     await nextTick()
@@ -217,8 +314,28 @@ async function send() {
       <textarea v-model="contextText" class="input" rows="4" :maxlength="PDF_AI_CONTEXT_LIMIT" :disabled="streaming || sourceLoading" :aria-label="t('ai.pdfContext')" data-testid="pdf-ai-context" />
     </label>
     <p v-if="sourceError" class="pdf-ai-error" role="alert">{{ sourceError }}</p>
+    <div v-if="visionImageUrl" class="pdf-ai-vision-card">
+      <div class="pdf-ai-vision-head">
+        <strong>{{ visionLabel || (settings.language === 'en' ? 'Circled region' : '圈选灰度图') }}</strong>
+        <button type="button" class="btn btn-sm" @click="emit('clearVision')">{{ settings.language === 'en' ? 'Remove' : '移除' }}</button>
+      </div>
+      <img :src="visionImageUrl" alt="Circled PDF region" class="pdf-ai-vision-img" />
+    </div>
     <p v-if="sourceLoading" role="status">{{ t('common.loading') }}</p>
-    <p v-else-if="!contextText.trim()" class="pdf-ai-hint">{{ t('ai.pdfNoText') }}</p>
+    <p v-else-if="!contextText.trim() && !visionImageUrl" class="pdf-ai-hint">{{ t('ai.pdfNoText') }}</p>
+    <GroundedStageAssistant
+      v-if="bookId"
+      :book-id="bookId"
+      :book-title="bookTitle"
+      format="pdf"
+      :category="bookCategory"
+      :citations="pageCitationList"
+      :response-text="latestDoneReply"
+      :loading="streaming"
+      :disabled="sourceLoading || !configured || !contextText.trim()"
+      @chip="askIntentChip"
+      @jump="handleJumpCitation"
+    />
     <div ref="messagesEl" class="pdf-ai-messages" role="log" :aria-label="t('ai.title')" aria-live="off">
       <article v-for="(message, index) in messages" :key="index" class="pdf-ai-message" :data-role="message.role" :data-state="message.state">
         <strong>{{ message.role === 'user' ? t('ai.pdfYou') : t('ai.title') }}</strong>
@@ -228,13 +345,13 @@ async function send() {
           <button type="button" class="btn btn-sm" @click="emit('saveNote', { page: syncedPage, content: message.content })">
             {{ settings.language === 'en' ? 'Save to book notes' : '存入本书笔记' }}
           </button>
+          <button v-if="bookId" type="button" class="btn btn-sm" @click="saveReplyCard(message.content)">
+            {{ settings.language === 'en' ? 'Save AI card' : '存为 AI 卡片' }}
+          </button>
         </div>
         <small v-if="message.state === 'stopped'">{{ t('ai.pdfStopped') }}</small>
         <small v-else-if="message.state === 'error'">{{ t('ai.pdfIncomplete') }}</small>
       </article>
-    </div>
-    <div v-if="!streaming && configured && contextText.trim()" class="pdf-ai-chips">
-      <button v-for="chip in quickChips" :key="chip" type="button" class="btn btn-sm" @click="askQuickChip(chip)">{{ chip }}</button>
     </div>
     <p v-if="error" class="pdf-ai-error" role="alert">{{ error }}</p>
     <label class="pdf-ai-field">
@@ -290,4 +407,7 @@ async function send() {
 .pdf-ai-md :deep(table) { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 13px; }
 .pdf-ai-md :deep(th), .pdf-ai-md :deep(td) { border: 1px solid var(--border); padding: 4px 6px; text-align: left; }
 .pdf-reading-assistant :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.pdf-ai-vision-card { border: 2px solid var(--border-strong); padding: 8px; margin: 8px 0; background: var(--card); }
+.pdf-ai-vision-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+.pdf-ai-vision-img { display: block; max-width: 100%; max-height: 180px; margin: 0 auto; border: 1px solid var(--border); }
 </style>
